@@ -477,12 +477,18 @@ export async function runPersonalJourneyTests() {
     assert(collapsedHtml.includes('+60 CR'), 'Collapsed card must show compact Coin reward');
     assert(collapsedHtml.includes('3h'), 'Collapsed card must show estimated duration');
     assert(collapsedHtml.includes('aria-expanded="false"'), 'Mission details must be collapsed by default');
-    assert(!collapsedHtml.includes(`quest-details-${firstQuest.id}`), 'Expandable drawer must not render while collapsed');
+    assert(!collapsedHtml.includes(`id="quest-details-${firstQuest.id}"`), 'Expandable drawer must not render while collapsed');
     assert(!collapsedHtml.includes('Your Direction:'), 'Repetitive "Your Direction:" label must not appear on cards');
     assert(!collapsedHtml.includes("Today's Commitment:") && !collapsedHtml.includes('Today&#x27;s Commitment:'), 'Repetitive "Today\'s Commitment:" label must not appear on cards');
     assert(!collapsedHtml.includes('Why It Matters:'), 'Repetitive "Why It Matters:" label must not appear on cards');
     assert(collapsedHtml.includes('Simplified Focus Mode'), 'QuestsList must keep calm Simplified Focus Mode label');
     assert(!collapsedHtml.includes('Routine Intervention Active'), 'Harsh Routine Intervention Active copy must remain removed');
+    assert(
+      collapsedHtml.includes('env(safe-area-inset-bottom,0px)') && collapsedHtml.includes('--mobile-nav-height'),
+      'Quests scroll container must include responsive bottom padding for mobile nav height and safe-area inset'
+    );
+    assert(collapsedHtml.includes('id="quests-list-end"'), 'QuestsList must render subtle visual ending after the final mission');
+    assert(collapsedHtml.includes('End of daily missions'), 'Subtle visual ending must show calm mission-list end label');
 
     // 3. Expanded state: progressive disclosure reveals goal connection, why it matters, and track progress
     const expandedHtml = renderToStaticMarkup(

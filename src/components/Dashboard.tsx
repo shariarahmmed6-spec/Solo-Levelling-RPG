@@ -675,9 +675,13 @@ export default function Dashboard({
                     <button
                       key={quest.id}
                       type="button"
-                      disabled={!onToggleQuest}
-                      onClick={() => onToggleQuest && onToggleQuest(quest.id)}
-                      className="w-full text-left p-3.5 hover:bg-[#19191F] transition-colors cursor-pointer flex items-start justify-between gap-3 disabled:cursor-default"
+                      disabled={!onToggleQuest || quest.completed}
+                      onClick={() => !quest.completed && onToggleQuest && onToggleQuest(quest.id)}
+                      className={`w-full text-left p-3.5 transition-colors flex items-start justify-between gap-3 ${
+                        quest.completed
+                          ? 'cursor-default'
+                          : 'hover:bg-[#19191F] cursor-pointer disabled:cursor-default'
+                      }`}
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <div

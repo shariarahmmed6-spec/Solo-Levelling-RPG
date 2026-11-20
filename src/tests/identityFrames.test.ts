@@ -5,6 +5,7 @@ import {
   DEFAULT_FRAME_ID,
   FrameEligibilityContext,
   evaluateFrameProgression,
+  evaluateFramePurchaseEligibility,
   extractFrameEligibilityContext,
   getFrameById,
   getFrameCatalogItem,
@@ -142,22 +143,29 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
     assert(resolveEquippedFrame('frame_nonexistent', owned) === 'frame_default', 'Unknown frame must fall back to frame_default');
   });
 
-  // Test 6 & 7 & 8 & 9 & 10: Coin purchase validation (sufficient, insufficient, duplicate, already-owned, non-purchasable)
-  run('6-10. Coin purchase logic validates balance, prevents negative balance, rejects duplicates & non-coin frames', () => {
+  // Test 6 & 7 & 8 & 9 & 10: Prestige Coin pricing & progression eligibility validation
+  run('6-10. Coin purchase logic enforces prestige prices, progression eligibility, prevents negative balance & rejects duplicates/non-coin frames', () => {
+    const bronze = getFrameCatalogItem('frame_bronze')!;
     const steel = getFrameCatalogItem('frame_emerald')!;
     const tungsten = getFrameCatalogItem('frame_cyber_blue')!;
     const crimson = getFrameCatalogItem('frame_crimson_knight')!;
+    const commander = getFrameCatalogItem('frame_commander')!;
+    const legendary = getFrameCatalogItem('frame_legendary')!;
     const founder = getFrameCatalogItem('frame_founder')!;
 
-    assert(isFrameCoinPurchasable(steel) && steel.coinCost === 500, 'Tactical Steel costs 500 Coins');
-    assert(isFrameCoinPurchasable(tungsten) && tungsten.coinCost === 600, 'Tungsten Sentry costs 600 Coins');
-    assert(isFrameCoinPurchasable(crimson) && crimson.coinCost === 1200, 'Crimson Vanguard costs 1,200 Coins');
+    assert(isFrameCoinPurchasable(bronze) && bronze.coinCost === 1500, 'Common Graphite Vanguard costs 1,500 Coins');
+    assert(isFrameCoinPurchasable(steel) && steel.coinCost === 3500, 'Rare Tactical Steel costs 3,500 Coins');
+    assert(isFrameCoinPurchasable(tungsten) && tungsten.coinCost === 3500, 'Rare Tungsten Sentry costs 3,500 Coins');
+    assert(isFrameCoinPurchasable(crimson) && crimson.coinCost === 7500, 'Epic Crimson Vanguard costs 7,500 Coins');
+    assert(isFrameCoinPurchasable(legendary) && legendary.coinCost === 15000, 'Legendary Sovereign Noir costs 15,000 Coins');
+    assert(!isFrameCoinPurchasable(commander), 'Commander Aegis (Lv. 20 progression) must NOT be coin-purchasable');
     assert(!isFrameCoinPurchasable(founder), 'Founder Vanguard 001 must NOT be coin-purchasable');
 
     // Simulate atomic purchase state machine matching App.tsx / firebase.ts
-    let stateCoins = 700;
+    let stateCoins = 4000;
     let stateUnlocked = ['frame_default'];
     let inFlight = false;
+    let userCtx = makeBaseCtx({ level: 3 });
 
     const attemptPurchase = (frameId: string) => {
       if (inFlight) return { success: false, error: 'In-flight lock active' };
@@ -167,6 +175,10 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
       }
       if (isFrameOwned(frameId, stateUnlocked)) {
         return { success: true, alreadyUnlocked: true };
+      }
+      const gate = evaluateFramePurchaseEligibility(item, userCtx);
+      if (!gate.eligible) {
+        return { success: false, error: gate.requirementError || 'Progression requirement not met' };
       }
       if (stateCoins < item.coinCost) {
         return { success: false, error: `Insufficient Coins (${item.coinCost - stateCoins} more needed)` };
@@ -178,46 +190,50 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
       return { success: true, alreadyUnlocked: false };
     };
 
-    // Insufficient funds (Crimson 1200 with 700 coins)
-    const failRes = attemptPurchase('frame_crimson_knight');
-    assert(!failRes.success && stateCoins === 700, 'Insufficient funds must reject without deducting coins');
+    // Unmet progression gate (Rare Tactical Steel requires Lv 5 even with 4,000 coins)
+    const gateFail = attemptPurchase('frame_emerald');
+    assert(!gateFail.success && stateCoins === 4000, 'Unmet level gate must reject without deducting coins');
 
-    // Valid purchase (Tactical Steel 500 with 700 coins)
+    // Meet Lv 5 gate, insufficient funds for Epic Crimson (7,500 with 4,000 coins)
+    userCtx = makeBaseCtx({ level: 15 });
+    const failRes = attemptPurchase('frame_crimson_knight');
+    assert(!failRes.success && stateCoins === 4000, 'Insufficient funds must reject without deducting coins');
+
+    // Valid purchase (Rare Tactical Steel 3,500 with 4,000 coins at Lv 15)
     const okRes = attemptPurchase('frame_emerald');
-    assert(okRes.success && !okRes.alreadyUnlocked && stateCoins === 200, 'Tactical Steel purchase must deduct 500 once');
+    assert(okRes.success && !okRes.alreadyUnlocked && stateCoins === 500, 'Tactical Steel purchase must deduct 3,500 once');
     assert(stateUnlocked.includes('frame_emerald'), 'Ownership must be granted');
 
     // Duplicate / already-owned purchase
     const dupRes = attemptPurchase('frame_emerald');
-    assert(dupRes.success && dupRes.alreadyUnlocked && stateCoins === 200, 'Already-owned purchase must NOT deduct coins again');
+    assert(dupRes.success && dupRes.alreadyUnlocked && stateCoins === 500, 'Already-owned purchase must NOT deduct coins again');
 
     // Non-purchasable Founder frame
     const founderRes = attemptPurchase('frame_founder');
     assert(!founderRes.success && !stateUnlocked.includes('frame_founder'), 'Founder frame cannot be purchased with coins');
   });
 
-  // Test 11: Level-based unlocking (Level 5 Graphite Vanguard, Level 20 Commander Aegis)
-  run('11. Level-based unlocking grants Graphite Vanguard at Level 5 and Commander Aegis at Level 20', () => {
+  // Test 11: Level-based progression unlocking (Level 20 Commander Aegis; Common frame_bronze is coin-purchasable)
+  run('11. Level-based progression unlocking grants Commander Aegis at Level 20 without auto-granting coin-only frames', () => {
     const bronze = getFrameCatalogItem('frame_bronze')!;
     const commander = getFrameCatalogItem('frame_commander')!;
 
-    assert(!evaluateFrameProgression(bronze, makeBaseCtx({ level: 4 })).eligible, 'Level 4 cannot unlock Graphite Vanguard');
-    assert(evaluateFrameProgression(bronze, makeBaseCtx({ level: 5 })).eligible, 'Level 5 unlocks Graphite Vanguard');
-
+    assert(!evaluateFrameProgression(bronze, makeBaseCtx({ level: 5 })).eligible, 'Common Graphite Vanguard is coin-purchasable (1,500 CR), not auto-granted');
     assert(!evaluateFrameProgression(commander, makeBaseCtx({ level: 19 })).eligible, 'Level 19 cannot unlock Commander Aegis');
     assert(evaluateFrameProgression(commander, makeBaseCtx({ level: 20 })).eligible, 'Level 20 unlocks Commander Aegis');
 
     const lvl20 = resolveAuthorizedFrames(['frame_default'], makeBaseCtx({ level: 20 }));
-    assert(lvl20.normalizedUnlocked.includes('frame_bronze'), 'Level 20 includes frame_bronze');
-    assert(lvl20.normalizedUnlocked.includes('frame_commander'), 'Level 20 includes frame_commander');
+    assert(lvl20.normalizedUnlocked.includes('frame_commander'), 'Level 20 automatically includes frame_commander');
   });
 
-  // Test 12: Streak-based unlocking (30-Day Streak -> Sovereign Noir)
-  run('12. 30-day streak unlocks Sovereign Noir (currentStreak or longestStreak)', () => {
+  // Test 12: Legendary Sovereign Noir dual progression gate (Lv 30 + 30-day streak OR 5 achievements)
+  run('12. Legendary Sovereign Noir requires Level 30 AND (30-day streak OR 5 unlocked achievements) for purchase eligibility', () => {
     const sovereign = getFrameCatalogItem('frame_legendary')!;
-    assert(!evaluateFrameProgression(sovereign, makeBaseCtx({ currentStreak: 29, longestStreak: 29 })).eligible, '29 days not enough');
-    assert(evaluateFrameProgression(sovereign, makeBaseCtx({ currentStreak: 30, longestStreak: 30 })).eligible, '30-day currentStreak unlocks Sovereign Noir');
-    assert(evaluateFrameProgression(sovereign, makeBaseCtx({ currentStreak: 2, longestStreak: 30 })).eligible, '30-day longestStreak preserves Sovereign Noir unlock');
+    assert(!evaluateFramePurchaseEligibility(sovereign, makeBaseCtx({ level: 29, currentStreak: 30, longestStreak: 30 })).eligible, 'Level 29 cannot buy Sovereign Noir even with 30-day streak');
+    assert(!evaluateFramePurchaseEligibility(sovereign, makeBaseCtx({ level: 30, currentStreak: 29, longestStreak: 29, unlockedAchievementsCount: 4 })).eligible, 'Level 30 alone without 30d streak or 5 achievements is not enough');
+    assert(evaluateFramePurchaseEligibility(sovereign, makeBaseCtx({ level: 30, currentStreak: 30, longestStreak: 30 })).eligible, 'Level 30 + 30-day streak satisfies Sovereign Noir gate');
+    assert(evaluateFramePurchaseEligibility(sovereign, makeBaseCtx({ level: 30, currentStreak: 2, longestStreak: 30 })).eligible, 'Level 30 + 30-day longestStreak satisfies Sovereign Noir gate');
+    assert(evaluateFramePurchaseEligibility(sovereign, makeBaseCtx({ level: 30, unlockedAchievementsCount: 5 })).eligible, 'Level 30 + 5 achievements satisfies Sovereign Noir gate');
   });
 
   // Test 13: Origin Protocol Sovereign (100 Fragments) & Eternal Legacy Seal (5/5 Relics)

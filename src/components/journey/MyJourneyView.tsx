@@ -22,6 +22,11 @@ import {
   saveMemoryPhoto
 } from '../../utils/journeyPhotoStorage';
 import { getTodayDateString } from '../../utils/state';
+import {
+  PROGRESSION_MILESTONES,
+  calculateXpNeeded,
+  getNextProgressionMilestone
+} from '../../data/progressionData';
 import { playSound } from '../../utils/sound';
 import { PersonalReflectionModal } from './PersonalReflectionModal';
 import {
@@ -995,6 +1000,131 @@ export const MyJourneyView: React.FC<MyJourneyViewProps> = ({
                 </div>
               );
             })}
+          </div>
+
+          {/* Progression History & High-Level Milestones */}
+          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#24242C] pb-4">
+              <div className="space-y-1">
+                <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#DC2626] font-semibold">
+                  Progression Chronicle
+                </div>
+                <h3 className="font-display text-base text-[#FAFAFA] tracking-tight">
+                  Level History &amp; Long-Term Milestones
+                </h3>
+                <p className="text-xs text-[#A1A1AA] max-w-2xl leading-relaxed">
+                  Levels are one quiet record of sustained discipline over months—never the only measure of your life. Every level advancement is archived below as you earn it.
+                </p>
+              </div>
+
+              {state.character && (
+                <div className="px-3.5 py-2.5 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] font-mono tabular-nums shrink-0 text-right">
+                  <div className="text-[10px] text-[#71717A] uppercase">Current Standing</div>
+                  <div className="text-sm font-bold text-[#FAFAFA]">
+                    LVL {state.character.level} · {state.character.rank}
+                  </div>
+                  <div className="text-[10px] text-[#A1A1AA]">
+                    {state.character.xp.toLocaleString()} / {calculateXpNeeded(state.character.level).toLocaleString()} XP
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Prestige Milestone Track */}
+            {state.character && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {PROGRESSION_MILESTONES.map((ms) => {
+                  const reached = state.character!.level >= ms.level;
+                  const nextMs = getNextProgressionMilestone(state.character!.level);
+                  const isNext = nextMs?.level === ms.level;
+                  return (
+                    <div
+                      key={ms.level}
+                      className={`p-3 rounded-[2px] border space-y-1 ${
+                        reached
+                          ? 'bg-[#0B0B0E] border-[#DC2626]/70'
+                          : isNext
+                          ? 'bg-[#0B0B0E] border-[#383844]'
+                          : 'bg-[#08080A] border-[#1E1E26]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tabular-nums">
+                        <span className={reached ? 'text-[#DC2626] font-semibold' : 'text-[#71717A]'}>
+                          LV {ms.level}
+                        </span>
+                        <span className={reached ? 'text-[#FAFAFA]' : isNext ? 'text-[#A1A1AA]' : 'text-[#52525B]'}>
+                          {reached ? 'Earned' : isNext ? 'Next' : 'Future'}
+                        </span>
+                      </div>
+                      <div className={`text-[11px] font-semibold leading-snug ${reached ? 'text-[#FAFAFA]' : 'text-[#A1A1AA]'}`}>
+                        {ms.title}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Recorded Level-Up Events */}
+            {journey.levelHistory && journey.levelHistory.length > 0 ? (
+              <div className="divide-y divide-[#24242C] border border-[#24242C] bg-[#0B0B0E] rounded-[2px]">
+                {journey.levelHistory.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-wider tabular-nums">
+                        <span className="text-[#FAFAFA] font-semibold">{entry.date}</span>
+                        <span className="text-[#383844]" aria-hidden="true">·</span>
+                        <span className={entry.isMajorMilestone ? 'text-[#DC2626] font-semibold' : 'text-[#A1A1AA]'}>
+                          LVL {entry.previousLevel} → LVL {entry.levelReached}
+                        </span>
+                        <span className="text-[#383844]" aria-hidden="true">·</span>
+                        <span className="text-[#71717A]">{entry.rank}</span>
+                        <span className="text-[#383844]" aria-hidden="true">·</span>
+                        <span className="text-[#71717A]">
+                          {entry.xpMilestone.toLocaleString()} XP Threshold
+                        </span>
+                      </div>
+
+                      <div className="text-xs font-semibold text-[#FAFAFA]">
+                        {entry.milestoneTitle
+                          ? `${entry.milestoneTitle} — Level ${entry.levelReached}`
+                          : `Advanced to Level ${entry.levelReached}`}
+                      </div>
+
+                      {entry.unlockedRewards && entry.unlockedRewards.length > 0 && (
+                        <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
+                          {entry.unlockedRewards.join(' · ')}
+                        </p>
+                      )}
+
+                      {entry.relevantAchievements && entry.relevantAchievements.length > 0 && (
+                        <p className="text-[11px] font-mono text-[#DC2626]">
+                          Achievements unlocked: {entry.relevantAchievements.join(', ')}
+                        </p>
+                      )}
+                    </div>
+
+                    {entry.isMajorMilestone && (
+                      <span className="self-start px-2 py-0.5 rounded-[2px] border border-[#DC2626]/60 bg-[#121216] font-mono text-[10px] uppercase tracking-wider text-[#DC2626] shrink-0">
+                        Milestone
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="bg-[#0B0B0E] border border-dashed border-[#24242C] rounded-[2px] p-5 text-center space-y-1.5">
+                <p className="text-xs font-medium text-[#FAFAFA]">
+                  Your level progression history will record here automatically.
+                </p>
+                <p className="text-[11px] text-[#71717A] max-w-md mx-auto">
+                  Each time sustained missions and logs carry you across an XP threshold, ARISE archives the level reached, date, XP milestone, and earned unlocks permanently.
+                </p>
+              </div>
+            )}
           </div>
         </section>
       )}

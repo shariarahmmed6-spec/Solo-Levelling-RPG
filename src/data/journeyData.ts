@@ -109,6 +109,7 @@ export function createDefaultPersonalJourney(state?: Partial<AppState>): Persona
     reflections: [],
     dayContexts: {},
     customAccomplishments: [],
+    levelHistory: [],
     pausedMissionIds: [],
     dashboardPreferences: {
       visibleCategories: [...DEFAULT_VISIBLE_CATEGORIES],
@@ -143,6 +144,7 @@ export function normalizePersonalJourney(
     reflections: Array.isArray(raw.reflections) ? raw.reflections : [],
     dayContexts: raw.dayContexts && typeof raw.dayContexts === 'object' ? raw.dayContexts : {},
     customAccomplishments: Array.isArray(raw.customAccomplishments) ? raw.customAccomplishments : [],
+    levelHistory: Array.isArray(raw.levelHistory) ? raw.levelHistory : [],
     pausedMissionIds: Array.isArray(raw.pausedMissionIds) ? raw.pausedMissionIds : [],
     dashboardPreferences: {
       visibleCategories:
@@ -216,6 +218,32 @@ export function buildAccomplishmentsTimeline(state: AppState): TimelineAccomplis
         highlighted: highlightedIds.has(id)
       });
     });
+
+  // 2.5. Progression level-up milestones automatically recorded in My Journey
+  (journey.levelHistory || []).forEach((lvl) => {
+    const id = `level_${lvl.levelReached}_${lvl.date}`;
+    const rewardsSummary =
+      lvl.unlockedRewards && lvl.unlockedRewards.length > 0
+        ? ` · ${lvl.unlockedRewards.slice(0, 2).join(' · ')}`
+        : '';
+    const achSummary =
+      lvl.relevantAchievements && lvl.relevantAchievements.length > 0
+        ? ` · Achievements: ${lvl.relevantAchievements.join(', ')}`
+        : '';
+
+    items.push({
+      id,
+      date: lvl.date,
+      title: lvl.milestoneTitle
+        ? `Level ${lvl.levelReached} — ${lvl.milestoneTitle}`
+        : `Reached Level ${lvl.levelReached} (${lvl.rank})`,
+      detail: `Advanced from Level ${lvl.previousLevel} after crossing ${lvl.xpMilestone.toLocaleString()} XP.${rewardsSummary}${achSummary}`,
+      category: 'Progression',
+      source: 'recorded',
+      sourceLabel: lvl.isMajorMilestone ? 'Major Milestone' : 'Level Milestone',
+      highlighted: Boolean(lvl.isMajorMilestone) || highlightedIds.has(id)
+    });
+  });
 
   // 3. Unlocked achievements
   (state.achievements || [])

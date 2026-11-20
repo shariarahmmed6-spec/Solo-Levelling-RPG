@@ -33,6 +33,7 @@ export interface ProfileFrame {
   coinCost?: number;
   requiredLevel?: number;
   requiredStreak?: number;
+  requiredAchievements?: number;
   requiredFragments?: number;
   crateTiers?: ('chest_rare' | 'chest_epic' | 'chest_legendary')[];
   animated?: boolean;
@@ -496,12 +497,48 @@ export interface DashboardPreferences {
   dismissedReflectionDates?: string[];
 }
 
+export interface LevelUpHistoryRecord {
+  id: string;
+  levelReached: number;
+  previousLevel: number;
+  date: string; // YYYY-MM-DD
+  recordedAt: string; // ISO timestamp
+  xpMilestone: number; // XP threshold required to advance from previousLevel -> levelReached
+  rank: string;
+  milestoneTitle?: string;
+  milestoneDescription?: string;
+  isMajorMilestone?: boolean;
+  unlockedRewards: string[];
+  relevantAchievements: string[];
+}
+
+export interface CoinTransactionRecord {
+  id: string;
+  timestamp: string;
+  type: 'earn' | 'spend' | 'reversal';
+  amount: number;
+  balanceAfter: number;
+  source: string;
+  referenceId?: string;
+}
+
+export interface ProgressionMilestone {
+  level: number;
+  title: string;
+  subtitle: string;
+  tier: 'early' | 'established' | 'advanced' | 'elite' | 'exceptional' | 'legendary';
+  description: string;
+  coinBonus: number;
+  unlockedFeatures: string[];
+}
+
 export interface PersonalJourneyData {
   identity: PersonalIdentity;
   memories: JourneyMemory[];
   reflections: DailyReflection[];
   dayContexts: { [date: string]: DayContextRecord };
   customAccomplishments: PersonalAccomplishment[];
+  levelHistory?: LevelUpHistoryRecord[];
   pausedMissionIds: string[];
   dashboardPreferences: DashboardPreferences;
 }
@@ -537,5 +574,6 @@ export interface AppState {
   crateHistory?: CrateOpeningRecord[];
   crateClaims?: CrateMilestoneClaim[];
   personalJourney?: PersonalJourneyData;
+  coinTransactions?: CoinTransactionRecord[];
 }
 

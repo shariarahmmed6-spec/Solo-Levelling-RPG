@@ -381,7 +381,10 @@ export default function QuestsList({
   const missions = effectiveState.missions || [];
 
   return (
-    <div id="quests-system-root" className="space-y-4 sm:space-y-6 overflow-x-hidden">
+    <div
+      id="quests-system-root"
+      className="space-y-4 sm:space-y-6 overflow-x-clip pb-[calc(var(--mobile-nav-height,3.5rem)+env(safe-area-inset-bottom,0px)+1.75rem)] scroll-pb-[calc(var(--mobile-nav-height,3.5rem)+env(safe-area-inset-bottom,0px)+1.75rem)] md:pb-0 md:scroll-pb-6"
+    >
       {/* Calm Simplified Focus Mode Banner (Compact) */}
       {planner.procrastinationModeActive && (
         <div
@@ -674,10 +677,10 @@ export default function QuestsList({
                   onChange={(e) => setDifficulty(e.target.value as any)}
                   className="w-full min-h-[42px] bg-[#08080A] border border-[#24242C] rounded-[2px] px-3 py-2 text-xs text-[#FAFAFA] focus:outline-none focus:border-[#DC2626]"
                 >
-                  <option value="easy">Easy (+10 XP / 15 CR)</option>
-                  <option value="medium">Medium (+25 XP / 35 CR)</option>
-                  <option value="hard">Hard (+50 XP / 70 CR)</option>
-                  <option value="extreme">Extreme (+100 XP / 150 CR)</option>
+                  <option value="easy">Easy (+15 XP / 8 CR)</option>
+                  <option value="medium">Medium (+30 XP / 18 CR)</option>
+                  <option value="hard">Hard (+55 XP / 35 CR)</option>
+                  <option value="extreme">Extreme (+90 XP / 60 CR)</option>
                 </select>
               </div>
 
@@ -909,23 +912,21 @@ export default function QuestsList({
                 </div>
               ))}
 
-              {/* Completed Missions (Compact Grid) */}
+              {/* Completed Missions (Compact Grid — Locked Logged State) */}
               {completedQuests.length > 0 && (
                 <div id="completed-quests-container" className="pt-3 border-t border-[#24242C] space-y-2">
                   <div className="flex items-center justify-between text-[10px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
                     <span>Completed ({completedQuests.length})</span>
-                    <span>Tap to undo</span>
+                    <span>Recorded</span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                     {completedQuests.map((quest, idx) => {
                       const parsed = parseQuestDisplay(quest, idx);
                       return (
-                        <button
-                          type="button"
+                        <div
                           key={quest.id}
                           id={`quest-item-completed-${quest.id}`}
-                          onClick={() => onToggleQuest(quest.id)}
-                          className="w-full min-h-[44px] text-left flex items-center justify-between px-3 py-2 bg-[#08080A] border border-[#24242C] hover:border-[#383844] rounded-[2px] cursor-pointer transition-colors"
+                          className="w-full min-h-[44px] text-left flex items-center justify-between px-3 py-2 bg-[#08080A] border border-[#24242C] rounded-[2px]"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="w-4 h-4 rounded-[2px] border border-[#DC2626] bg-[#DC2626]/20 text-[#DC2626] flex items-center justify-center shrink-0">
@@ -944,12 +945,24 @@ export default function QuestsList({
                           <span className="text-[10px] font-mono text-[#71717A] shrink-0 ml-2 tabular-nums">
                             +{quest.coinReward} CR
                           </span>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
                 </div>
               )}
+              {/* Subtle Visual Ending After Final Mission */}
+              <div
+                id="quests-list-end"
+                className="pt-2.5 border-t border-[#24242C]/70 flex items-center justify-between gap-2 text-[10px] font-mono text-[#71717A] tabular-nums"
+              >
+                <span className="uppercase tracking-[0.12em]">
+                  {activeQuests.length === 0 ? 'All daily missions complete' : 'End of daily missions'}
+                </span>
+                <span>
+                  {completedCount}/{totalCount} logged
+                </span>
+              </div>
             </>
           )}
         </div>

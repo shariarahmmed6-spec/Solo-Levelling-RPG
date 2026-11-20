@@ -63,7 +63,7 @@ export const SUPPLY_CRATE_CATALOG: SupplyCrateDefinition[] = [
     rewardPreviews: [
       {
         id: 'common_coins',
-        name: '40 – 120 ARISE Coins',
+        name: '25 – 60 ARISE Coins',
         category: 'Coins',
         rarity: 'common',
         detail: 'Guaranteed operational credit allocation',
@@ -71,7 +71,7 @@ export const SUPPLY_CRATE_CATALOG: SupplyCrateDefinition[] = [
       },
       {
         id: 'common_xp',
-        name: '20 – 60 Operative XP',
+        name: '20 – 45 Operative XP',
         category: 'XP',
         rarity: 'common',
         detail: 'Guaranteed progression credit',
@@ -106,15 +106,15 @@ export const SUPPLY_CRATE_CATALOG: SupplyCrateDefinition[] = [
     rewardPreviews: [
       {
         id: 'rare_coins',
-        name: '100 – 300 ARISE Coins',
+        name: '75 – 160 ARISE Coins',
         category: 'Coins',
         rarity: 'rare',
-        detail: 'Guaranteed operational bounty (+75 coin reserve fallback)',
+        detail: 'Guaranteed operational bounty (+40 coin reserve fallback)',
         guaranteed: true
       },
       {
         id: 'rare_xp',
-        name: '50 – 150 Operative XP',
+        name: '50 – 110 Operative XP',
         category: 'XP',
         rarity: 'rare',
         detail: 'Guaranteed weekly progression boost',
@@ -148,15 +148,15 @@ export const SUPPLY_CRATE_CATALOG: SupplyCrateDefinition[] = [
     rewardPreviews: [
       {
         id: 'epic_coins',
-        name: '300 – 800 ARISE Coins',
+        name: '180 – 380 ARISE Coins',
         category: 'Coins',
         rarity: 'epic',
-        detail: 'Guaranteed command treasury disbursement',
+        detail: 'Guaranteed command treasury disbursement (+100 bonus fallback)',
         guaranteed: true
       },
       {
         id: 'epic_xp',
-        name: '100 – 350 Operative XP',
+        name: '100 – 220 Operative XP',
         category: 'XP',
         rarity: 'epic',
         detail: 'Guaranteed high-clearance experience yield',
@@ -197,15 +197,15 @@ export const SUPPLY_CRATE_CATALOG: SupplyCrateDefinition[] = [
     rewardPreviews: [
       {
         id: 'leg_coins',
-        name: '800 – 2,300 ARISE Coins',
+        name: '450 – 900 ARISE Coins',
         category: 'Coins',
         rarity: 'legendary',
-        detail: 'Guaranteed sovereign reserve (+500 bonus if frame owned)',
+        detail: 'Guaranteed sovereign reserve (+250 bonus if frame owned)',
         guaranteed: true
       },
       {
         id: 'leg_xp',
-        name: '300 – 900 Operative XP',
+        name: '220 – 450 Operative XP',
         category: 'XP',
         rarity: 'legendary',
         detail: 'Guaranteed apex operative XP grant',

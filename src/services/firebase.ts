@@ -34,12 +34,14 @@ import {
 import {
   DEFAULT_FRAME_ID,
   evaluateFrameProgression,
+  evaluateFramePurchaseEligibility,
   extractFrameEligibilityContext,
   getFrameCatalogItem,
   isFrameCoinPurchasable,
   isFrameOwned,
   resolveAuthorizedFrames
 } from '../data/profileFramesData';
+import { appendCoinTransaction } from '../data/progressionData';
 import {
   claimEarnedCrateInState,
   getLocalDateKey
@@ -591,6 +593,11 @@ export async function unlockFrameWithTransaction(
         };
       }
 
+      const purchaseEval = evaluateFramePurchaseEligibility(catalogItem, ctx);
+      if (!purchaseEval.purchasable || !purchaseEval.eligible) {
+        throw new Error(`ELIGIBILITY_NOT_MET:${purchaseEval.requirementError || catalogItem.unlockRequirement}`);
+      }
+
       if (!Number.isFinite(serverCoins) || serverCoins < price) {
         throw new Error(`INSUFFICIENT_COINS:${Math.max(0, serverCoins)}`);
       }
@@ -599,10 +606,19 @@ export async function unlockFrameWithTransaction(
       const nextUnlocked = Array.from(new Set([...normalizedUnlocked, frameId]));
       const nextEquipped = autoEquip ? frameId : serverChar.equippedFrame || DEFAULT_FRAME_ID;
       const timestamp = new Date().toISOString();
+      const nextTransactions = appendCoinTransaction(serverGameState.coinTransactions, {
+        type: 'spend',
+        amount: price,
+        balanceAfter: nextCoins,
+        source: `Identity Frame: ${catalogItem.name}`,
+        referenceId: frameId,
+        timestamp
+      });
 
       const updatedGameState = JSON.parse(
         JSON.stringify({
           ...serverGameState,
+          coinTransactions: nextTransactions,
           character: {
             ...serverChar,
             coins: nextCoins,
@@ -628,6 +644,14 @@ export async function unlockFrameWithTransaction(
     });
   } catch (error: any) {
     const msg = error instanceof Error ? error.message : String(error);
+    if (msg.startsWith('ELIGIBILITY_NOT_MET:')) {
+      return {
+        success: false,
+        coins: 0,
+        unlockedFrames: [],
+        error: msg.slice('ELIGIBILITY_NOT_MET:'.length)
+      };
+    }
     if (msg.startsWith('INSUFFICIENT_COINS:')) {
       const serverBalance = Number(msg.split(':')[1] || 0);
       const shortfall = Math.max(1, price - serverBalance);

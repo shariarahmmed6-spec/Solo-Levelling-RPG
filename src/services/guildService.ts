@@ -72,8 +72,8 @@ export function generateWeeklyMissionTemplate(
       target: 60,
       unit: 'Hours',
       rewardGuildXp: 1500,
-      rewardPersonalCoins: 500,
-      rewardPersonalXp: 750
+      rewardPersonalCoins: 220,
+      rewardPersonalXp: 240
     },
     {
       title: 'Monarch Gate: Physical Awakening Surge',
@@ -82,8 +82,8 @@ export function generateWeeklyMissionTemplate(
       target: 100,
       unit: 'Sessions',
       rewardGuildXp: 1800,
-      rewardPersonalCoins: 600,
-      rewardPersonalXp: 850
+      rewardPersonalCoins: 260,
+      rewardPersonalXp: 280
     },
     {
       title: 'Shadow Extermination: Daily Quests Protocol',
@@ -92,8 +92,8 @@ export function generateWeeklyMissionTemplate(
       target: 150,
       unit: 'Quests',
       rewardGuildXp: 2000,
-      rewardPersonalCoins: 750,
-      rewardPersonalXp: 1000
+      rewardPersonalCoins: 320,
+      rewardPersonalXp: 340
     },
     {
       title: 'Sanctuary Raid: Devotion & Reflection',
@@ -102,8 +102,8 @@ export function generateWeeklyMissionTemplate(
       target: 70,
       unit: 'Sessions',
       rewardGuildXp: 1600,
-      rewardPersonalCoins: 550,
-      rewardPersonalXp: 800
+      rewardPersonalCoins: 240,
+      rewardPersonalXp: 260
     },
     {
       title: 'Arsenal Protocol: Skill Capability Surge',
@@ -112,8 +112,8 @@ export function generateWeeklyMissionTemplate(
       target: 80,
       unit: 'Milestones',
       rewardGuildXp: 1900,
-      rewardPersonalCoins: 650,
-      rewardPersonalXp: 900
+      rewardPersonalCoins: 280,
+      rewardPersonalXp: 300
     }
   ];
 

@@ -3,7 +3,10 @@ import { AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode
 import {
   getInitialState,
   checkInDaily,
-  toggleQuestCompletion,
+  completeQuestTransaction,
+  undoQuestCompletionTransaction,
+  QuestCompletionReceipt,
+  QUEST_UNDO_WINDOW_MS,
   consumeItem,
   openChest,
   logFitness,
@@ -13,8 +16,18 @@ import {
   getTodayDateString,
   generateDailyQuests,
   defaultMissions,
+  calculateXpNeeded,
+  calculateStatXpNeeded,
+  calculateMissionXpNeeded,
+  getRankFromLevel,
   CrateOpenLoot
 } from './utils/state';
+import {
+  QUEST_REWARD_TIERS,
+  LevelUpCelebrationData,
+  buildLevelUpCelebrationData,
+  appendCoinTransaction
+} from './data/progressionData';
 import { playSound, syncSoundSettings } from './utils/sound';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from './data/systemFragmentsData';
 import {
@@ -26,6 +39,7 @@ import {
 import {
   DEFAULT_FRAME_ID,
   evaluateFrameProgression,
+  evaluateFramePurchaseEligibility,
   extractFrameEligibilityContext,
   getFrameCatalogItem,
   isFrameCoinPurchasable,
@@ -74,7 +88,12 @@ import { INITIAL_LEGACY_TREE, evaluateLegacyTree } from './data/legacyTreeData';
 import { SystemUnlockTransition } from './components/SystemUnlockTransition';
 import { WelcomeOverlay } from './components/WelcomeOverlay';
 import { calculateMissionDay } from './utils/missionDay';
-import { PWAInstallButton, PWAInstallBanner } from './components/PWAInstallPrompt';
+import { PWAInstallButton } from './components/PWAInstallPrompt';
+import {
+  QuestCompletionConfirmModal,
+  QuestCompletionUndoToast,
+  QuestCompletionFeedback
+} from './components/QuestCompletionGuard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ThemeProvider } from './context/ThemeContext';
 import { GuildHubView } from './components/guilds/GuildHubView';
@@ -221,7 +240,8 @@ export function normalizeHydratedAppState(raw: any): AppState {
         : INITIAL_SYSTEM_FRAGMENTS,
     founderClaimed: raw.founderClaimed ?? false,
     crateHistory: Array.isArray(raw.crateHistory) ? raw.crateHistory : [],
-    crateClaims: Array.isArray(raw.crateClaims) ? raw.crateClaims : []
+    crateClaims: Array.isArray(raw.crateClaims) ? raw.crateClaims : [],
+    coinTransactions: Array.isArray(raw.coinTransactions) ? raw.coinTransactions.slice(0, 100) : []
   };
 
   if (!parsed.missions || parsed.missions.length === 0) {
@@ -258,16 +278,20 @@ export function normalizeHydratedAppState(raw: any): AppState {
             hp: 3,
             maxHp: 3,
             completed: false,
-            rewardCoins: 1000,
-            rewardXp: 2000,
+            rewardCoins: 350,
+            rewardXp: 400,
             rewardTitle: 'Apex Creator-Entrepreneur',
             tasks: [
               { id: 'creator_b_contest', text: 'Submit 2 Contest Entries and Publish 1 Video', current: 0, target: 1, completed: false, unit: 'Milestone' }
             ]
-          }
+          },
+          xpNeeded: calculateMissionXpNeeded(m.level || 1)
         };
       }
-      return m;
+      return {
+        ...m,
+        xpNeeded: calculateMissionXpNeeded(m.level || 1)
+      };
     });
   }
 
@@ -284,22 +308,40 @@ export function normalizeHydratedAppState(raw: any): AppState {
   }
 
   if (parsed.character) {
-    const defaultStatBlock = { level: 1, xp: 0, xpNeeded: 50 };
+    const safeLevel = Math.max(
+      1,
+      Number.isFinite(Number(parsed.character.level)) ? Math.floor(Number(parsed.character.level)) : 1
+    );
+    const normalizeStat = (rawStat?: { level?: number; xp?: number; xpNeeded?: number }) => {
+      const sLevel = Math.max(1, Number.isFinite(Number(rawStat?.level)) ? Math.floor(Number(rawStat?.level)) : 1);
+      const sXp = Math.max(0, Number.isFinite(Number(rawStat?.xp)) ? Number(rawStat?.xp) : 0);
+      return {
+        level: sLevel,
+        xp: sXp,
+        xpNeeded: calculateStatXpNeeded(sLevel)
+      };
+    };
+
     const existingStats = (parsed.character.stats || {}) as Partial<Character['stats']>;
+    // Safe non-destructive migration: preserve earned level, XP, coins, and owned cosmetics
+    // while aligning xpNeeded to the canonical escalating curve.
+    const safeXp = Math.max(0, Number.isFinite(Number(parsed.character.xp)) ? Number(parsed.character.xp) : 0);
+    const canonicalXpNeeded = calculateXpNeeded(safeLevel);
+
     parsed.character = {
       ...parsed.character,
       name: parsed.character.name || 'Operative',
       avatar: parsed.character.avatar || DEFAULT_ARISE_AVATAR,
       createdAt: parsed.character.createdAt || getTodayDateString(),
-      level: Number.isFinite(Number(parsed.character.level)) ? Number(parsed.character.level) : 1,
-      rank: parsed.character.rank || 'Rank E',
-      xp: Number.isFinite(Number(parsed.character.xp)) ? Number(parsed.character.xp) : 0,
-      xpNeeded: Number.isFinite(Number(parsed.character.xpNeeded)) ? Number(parsed.character.xpNeeded) : 100,
+      level: safeLevel,
+      rank: getRankFromLevel(safeLevel),
+      xp: safeXp,
+      xpNeeded: canonicalXpNeeded,
       hp: Number.isFinite(Number(parsed.character.hp)) ? Number(parsed.character.hp) : 100,
       maxHp: Number.isFinite(Number(parsed.character.maxHp)) ? Number(parsed.character.maxHp) : 100,
       energy: Number.isFinite(Number(parsed.character.energy)) ? Number(parsed.character.energy) : 50,
       maxEnergy: Number.isFinite(Number(parsed.character.maxEnergy)) ? Number(parsed.character.maxEnergy) : 50,
-      coins: Number.isFinite(Number(parsed.character.coins)) ? Number(parsed.character.coins) : 0,
+      coins: Number.isFinite(Number(parsed.character.coins)) ? Math.max(0, Number(parsed.character.coins)) : 0,
       activeTitle: parsed.character.activeTitle || 'The Practitioner',
       titles: Array.isArray(parsed.character.titles) && parsed.character.titles.length > 0
         ? parsed.character.titles
@@ -312,16 +354,16 @@ export function normalizeHydratedAppState(raw: any): AppState {
         ? parsed.character.unlockedThemes
         : [...STANDARD_FREE_THEMES],
       stats: {
-        Strength: existingStats.Strength || { ...defaultStatBlock },
-        Agility: existingStats.Agility || { ...defaultStatBlock },
-        Endurance: existingStats.Endurance || { ...defaultStatBlock },
-        Intelligence: existingStats.Intelligence || { ...defaultStatBlock },
-        Discipline: existingStats.Discipline || { ...defaultStatBlock },
-        Charisma: existingStats.Charisma || { ...defaultStatBlock },
-        Knowledge: existingStats.Knowledge || { ...defaultStatBlock },
-        Faith: existingStats.Faith || { ...defaultStatBlock },
-        Vitality: existingStats.Vitality || { ...defaultStatBlock },
-        Business: existingStats.Business || { ...defaultStatBlock }
+        Strength: normalizeStat(existingStats.Strength),
+        Agility: normalizeStat(existingStats.Agility),
+        Endurance: normalizeStat(existingStats.Endurance),
+        Intelligence: normalizeStat(existingStats.Intelligence),
+        Discipline: normalizeStat(existingStats.Discipline),
+        Charisma: normalizeStat(existingStats.Charisma),
+        Knowledge: normalizeStat(existingStats.Knowledge),
+        Faith: normalizeStat(existingStats.Faith),
+        Vitality: normalizeStat(existingStats.Vitality),
+        Business: normalizeStat(existingStats.Business)
       }
     };
   }
@@ -393,7 +435,7 @@ export default function App() {
   const [pinEntry, setPinEntry] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
 
-  const [levelUpAlert, setLevelUpAlert] = useState<{ active: boolean; oldLevel: number; newLevel: number } | null>(null);
+  const [levelUpAlert, setLevelUpAlert] = useState<LevelUpCelebrationData | null>(null);
   const [streakBrokenAlert, setStreakBrokenAlert] = useState<boolean>(false);
 
   const [isUnlocking, setIsUnlocking] = useState<boolean>(false);
@@ -432,6 +474,23 @@ export default function App() {
   const unlockInFlightRef = useRef<boolean>(false);
   const frameActionInFlightRef = useRef<boolean>(false);
   const crateActionInFlightRef = useRef<boolean>(false);
+  const questTxInFlightRef = useRef<boolean>(false);
+  const revertedTxIdsRef = useRef<Set<string>>(new Set());
+  const undoTimerRef = useRef<number | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+
+  const [pendingQuestCompletionId, setPendingQuestCompletionId] = useState<string | null>(null);
+  const [isConfirmingQuest, setIsConfirmingQuest] = useState(false);
+  const [isUndoingQuest, setIsUndoingQuest] = useState(false);
+  const [activeQuestReceipt, setActiveQuestReceipt] = useState<QuestCompletionReceipt | null>(null);
+  const [questCompletionFeedback, setQuestCompletionFeedback] = useState<QuestCompletionFeedback | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+      if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -597,11 +656,15 @@ export default function App() {
   }, [isAuthenticated, state.character]);
 
   const checkAndTriggerLevelUp = (prevState: AppState, nextState: AppState) => {
-    const oldLevel = prevState.character?.level || 1;
-    const newLevel = nextState.character?.level || 1;
-    if (newLevel > oldLevel) {
-      setLevelUpAlert({ active: true, oldLevel, newLevel });
+    const celebration = buildLevelUpCelebrationData(prevState, nextState);
+    if (celebration) {
+      setLevelUpAlert(celebration);
       playSound('levelUp', prevState.settings.soundEnabled);
+      if (celebration.isMajorMilestone) {
+        window.setTimeout(() => {
+          playSound('achievement', prevState.settings.soundEnabled);
+        }, 260);
+      }
     }
   };
 
@@ -689,28 +752,28 @@ export default function App() {
       level: 1,
       rank: 'Rank E',
       xp: 0,
-      xpNeeded: 100,
+      xpNeeded: calculateXpNeeded(1),
       hp: 100,
       maxHp: 100,
       energy: 50,
       maxEnergy: 50,
-      coins: 200,
+      coins: 100,
       activeTitle: 'The Practitioner',
       titles: ['The Practitioner', 'Novice Builder'],
       equippedFrame: 'frame_default',
       unlockedFrames: ['frame_default'],
       unlockedThemes: ['dark-cyber', 'neon-blue', 'monarch-purple'],
       stats: {
-        Strength: { level: 1, xp: 0, xpNeeded: 50 },
-        Agility: { level: 1, xp: 0, xpNeeded: 50 },
-        Endurance: { level: 1, xp: 0, xpNeeded: 50 },
-        Intelligence: { level: 1, xp: 0, xpNeeded: 50 },
-        Discipline: { level: 1, xp: 0, xpNeeded: 50 },
-        Charisma: { level: 1, xp: 0, xpNeeded: 50 },
-        Knowledge: { level: 1, xp: 0, xpNeeded: 50 },
-        Faith: { level: 1, xp: 0, xpNeeded: 50 },
-        Vitality: { level: 1, xp: 0, xpNeeded: 50 },
-        Business: { level: 1, xp: 0, xpNeeded: 50 }
+        Strength: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Agility: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Endurance: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Intelligence: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Discipline: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Charisma: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Knowledge: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Faith: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Vitality: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
+        Business: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) }
       }
     };
 
@@ -758,19 +821,172 @@ export default function App() {
     });
   };
 
-  const handleToggleQuest = (questId: string) => {
-    const today = getTodayDateString();
-    const res = toggleQuestCompletion(state, questId);
-    setState(res.newState);
-    checkAndTriggerLevelUp(state, res.newState);
-
-    const todayBefore = state.quests.filter(q => q.date === today);
-    const todayAfter = res.newState.quests.filter(q => q.date === today);
-    const wasAllComplete = todayBefore.length > 0 && todayBefore.every(q => q.completed);
-    const isNowAllComplete = todayAfter.length > 0 && todayAfter.every(q => q.completed);
-    if (!wasAllComplete && isNowAllComplete) {
-      playSound('allDailyComplete', state.settings.soundEnabled);
+  const persistQuestStateImmediately = (nextState: AppState) => {
+    try {
+      localStorage.setItem('solo-leveling-state', JSON.stringify(nextState));
+    } catch (err) {
+      console.warn('[App] Immediate quest persistence to localStorage failed:', err);
     }
+
+    if (firebaseUser && nextState.character) {
+      saveStateToCloud(firebaseUser, nextState)
+        .then((savedAt) => {
+          localStorage.setItem('arise_last_cloud_sync', savedAt);
+        })
+        .catch((err) => {
+          console.warn('[App] Immediate quest cloud sync failed:', err);
+        });
+    }
+  };
+
+  const showQuestFeedback = (feedback: QuestCompletionFeedback, durationMs: number = 3800) => {
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    setQuestCompletionFeedback(feedback);
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setQuestCompletionFeedback(null);
+      feedbackTimerRef.current = null;
+    }, durationMs);
+  };
+
+  // Step 1: Clicking an incomplete quest opens confirmation without modifying state or awarding rewards.
+  // Clicking an already-completed quest is a safe no-op (never re-awards XP/coins).
+  const handleToggleQuest = (questId: string) => {
+    if (questTxInFlightRef.current) return;
+    const current = stateRef.current;
+    const targetQuest = current.quests.find(q => q.id === questId);
+    if (!targetQuest || targetQuest.completed) return;
+
+    playSound('click', current.settings.soundEnabled);
+    setPendingQuestCompletionId(questId);
+  };
+
+  const handleCancelQuestCompletion = () => {
+    if (questTxInFlightRef.current) return;
+    playSound('click', stateRef.current.settings.soundEnabled);
+    setPendingQuestCompletionId(null);
+  };
+
+  // Step 2: Explicitly confirming completion executes the atomic transaction once and opens the 10s UNDO window.
+  const handleConfirmQuestCompletion = () => {
+    const questId = pendingQuestCompletionId;
+    if (!questId || questTxInFlightRef.current) return;
+
+    questTxInFlightRef.current = true;
+    setIsConfirmingQuest(true);
+
+    try {
+      const prevState = stateRef.current;
+      const res = completeQuestTransaction(prevState, questId);
+
+      if (!res.success || !res.receipt) {
+        setPendingQuestCompletionId(null);
+        return;
+      }
+
+      stateRef.current = res.newState;
+      setState(res.newState);
+      persistQuestStateImmediately(res.newState);
+      checkAndTriggerLevelUp(prevState, res.newState);
+
+      if (res.allDailyComplete) {
+        playSound('allDailyComplete', prevState.settings.soundEnabled);
+      }
+
+      setPendingQuestCompletionId(null);
+
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+      setQuestCompletionFeedback(null);
+
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+      const receipt = res.receipt;
+      setActiveQuestReceipt(receipt);
+      undoTimerRef.current = window.setTimeout(() => {
+        setActiveQuestReceipt((currentReceipt) =>
+          currentReceipt?.txId === receipt.txId ? null : currentReceipt
+        );
+        undoTimerRef.current = null;
+      }, QUEST_UNDO_WINDOW_MS);
+    } finally {
+      questTxInFlightRef.current = false;
+      setIsConfirmingQuest(false);
+    }
+  };
+
+  // Step 3: Safe, single-use transactional undo within the 10-second protection window.
+  const handleUndoQuestCompletion = () => {
+    const receipt = activeQuestReceipt;
+    if (!receipt || questTxInFlightRef.current || revertedTxIdsRef.current.has(receipt.txId)) {
+      return;
+    }
+
+    questTxInFlightRef.current = true;
+    setIsUndoingQuest(true);
+
+    try {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+
+      const currentState = stateRef.current;
+      const undoRes = undoQuestCompletionTransaction(currentState, receipt);
+      setActiveQuestReceipt(null);
+
+      if (!undoRes.success) {
+        playSound('failure', currentState.settings.soundEnabled);
+        showQuestFeedback(
+          {
+            type: 'error',
+            title: 'UNDO UNAVAILABLE',
+            message: undoRes.error || 'Cannot safely reverse this completion due to a dependent progression change.'
+          },
+          5000
+        );
+        return;
+      }
+
+      revertedTxIdsRef.current.add(receipt.txId);
+      stateRef.current = undoRes.newState;
+      setState(undoRes.newState);
+      persistQuestStateImmediately(undoRes.newState);
+
+      if (receipt.triggeredLevelUp) {
+        setLevelUpAlert(null);
+      }
+
+      playSound('click', currentState.settings.soundEnabled);
+      showQuestFeedback(
+        {
+          type: 'reverted',
+          title: 'COMPLETION REVERSED',
+          message: `Restored mission to incomplete and reversed +${receipt.xpAwarded} XP / +${receipt.coinsAwarded} CR.`
+        },
+        3500
+      );
+    } finally {
+      questTxInFlightRef.current = false;
+      setIsUndoingQuest(false);
+    }
+  };
+
+  const handleDismissQuestToast = () => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+    setActiveQuestReceipt(null);
+    setQuestCompletionFeedback(null);
   };
 
   const handleAddQuest = (
@@ -778,11 +994,9 @@ export default function App() {
     difficulty: 'easy' | 'medium' | 'hard' | 'extreme',
     category: keyof Character['stats']
   ) => {
-    let xpReward = 10;
-    let coinReward = 15;
-    if (difficulty === 'medium') { xpReward = 25; coinReward = 35; }
-    else if (difficulty === 'hard') { xpReward = 50; coinReward = 70; }
-    else if (difficulty === 'extreme') { xpReward = 100; coinReward = 150; }
+    const tier = QUEST_REWARD_TIERS[difficulty] || QUEST_REWARD_TIERS.easy;
+    const xpReward = tier.xp;
+    const coinReward = tier.coins;
 
     const newQ = {
       id: `custom_${Date.now()}`,
@@ -1253,6 +1467,15 @@ export default function App() {
         return { success: true, alreadyUnlocked: true };
       }
 
+      const purchaseEval = evaluateFramePurchaseEligibility(catalogItem, ctx);
+      if (!purchaseEval.purchasable || !purchaseEval.eligible) {
+        playSound('failure', current.settings.soundEnabled);
+        return {
+          success: false,
+          error: purchaseEval.requirementError || `${catalogItem.name} progression requirements not met.`
+        };
+      }
+
       if (current.character.coins < canonicalCost) {
         const shortfall = canonicalCost - current.character.coins;
         playSound('failure', current.settings.soundEnabled);
@@ -1324,18 +1547,32 @@ export default function App() {
           return prev;
         }
 
+        const prevPurchaseEval = evaluateFramePurchaseEligibility(catalogItem, prevCtx);
+        if (!prevPurchaseEval.purchasable || !prevPurchaseEval.eligible) {
+          localError = prevPurchaseEval.requirementError || `Progression requirements not met for ${catalogItem.name}.`;
+          return prev;
+        }
+
         if (prev.character.coins < canonicalCost) {
           const shortfall = canonicalCost - prev.character.coins;
           localError = `Insufficient Coins: ${shortfall.toLocaleString()} more Coins required to unlock ${catalogItem.name}.`;
           return prev;
         }
 
+        const nextCoins = prev.character.coins - canonicalCost;
         localSuccess = true;
         return {
           ...prev,
+          coinTransactions: appendCoinTransaction(prev.coinTransactions, {
+            type: 'spend',
+            amount: canonicalCost,
+            balanceAfter: nextCoins,
+            source: `Identity Frame: ${catalogItem.name}`,
+            referenceId: frameId
+          }),
           character: {
             ...prev.character,
-            coins: prev.character.coins - canonicalCost,
+            coins: nextCoins,
             unlockedFrames: Array.from(new Set([...prevOwned, frameId])),
             equippedFrame: frameId
           }
@@ -1632,44 +1869,41 @@ export default function App() {
     firebaseUser
   ]);
 
-  const handleCompleteFocusSession = (minutes: number, xpEarned: number, coinsEarned: number) => {
-    const oldLevel = state.character?.level || 1;
-    let computedNewLevel = oldLevel;
+  const handleCompleteFocusSession = (minutes: number, _xpEarned: number, coinsEarned: number) => {
+    const prevSnapshot = stateRef.current;
+    if (!prevSnapshot.character) return;
 
-    setState(prev => {
-      if (!prev.character) return prev;
+    const safeMinutes = Math.max(1, Math.min(180, Math.round(minutes)));
+    const safeCoins = Math.max(0, Math.min(45, Math.round(coinsEarned)));
 
-      const focusLog = {
-        type: 'other' as const,
-        title: `Focus Timer Session`,
-        durationMinutes: minutes,
-        progressPercent: 100,
-        notes: `Completed a timed focus session (${minutes} minutes).`
-      };
+    const focusLog = {
+      type: 'other' as const,
+      title: `Focus Timer Session`,
+      durationMinutes: safeMinutes,
+      progressPercent: 100,
+      notes: `Completed a timed focus session (${safeMinutes} minutes).`
+    };
 
-      const nextState = logLearning(prev, focusLog);
-
-      if (nextState.character) {
-        const disc = { ...nextState.character.stats.Discipline };
-        disc.xp += xpEarned;
-
-        const needed = disc.level * 50;
-        while (disc.xp >= needed) {
-          disc.xp -= needed;
-          disc.level += 1;
+    const loggedState = logLearning(prevSnapshot, focusLog);
+    const nextState: AppState = loggedState.character
+      ? {
+          ...loggedState,
+          character: {
+            ...loggedState.character,
+            coins: loggedState.character.coins + safeCoins
+          },
+          coinTransactions: appendCoinTransaction(loggedState.coinTransactions, {
+            type: 'earn',
+            amount: safeCoins,
+            balanceAfter: loggedState.character.coins + safeCoins,
+            source: `Focus Session (${safeMinutes}m)`
+          })
         }
-        nextState.character.stats.Discipline = disc;
-        nextState.character.coins += coinsEarned;
-        computedNewLevel = nextState.character.level;
-      }
+      : loggedState;
 
-      return nextState;
-    });
-
-    if (computedNewLevel > oldLevel) {
-      setLevelUpAlert({ active: true, oldLevel, newLevel: computedNewLevel });
-      playSound('levelUp', state.settings.soundEnabled);
-    }
+    stateRef.current = nextState;
+    setState(nextState);
+    checkAndTriggerLevelUp(prevSnapshot, nextState);
   };
 
   const handleLogFitness = (log: any) => {
@@ -1872,7 +2106,7 @@ export default function App() {
         void handleActivateTheme(newTheme);
       }}
     >
-      <div className={`min-h-screen bg-[#060608] text-zinc-100 relative flex flex-col md:flex-row select-none theme-${state.settings.themeMode}`}>
+      <div className={`min-h-dvh bg-[#060608] text-zinc-100 relative flex flex-col md:flex-row select-none theme-${state.settings.themeMode}`}>
         <OfflineIndicator />
 
         {/* 1. Desktop Vertical Command Rail */}
@@ -1953,9 +2187,7 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="pt-4 border-t border-[#24242C] mt-3">
-            <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
-          </div>
+          <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
         </aside>
 
         {/* 2. Mobile Compact Top Bar (48px height, <=15% sticky budget with bottom bar) */}
@@ -1990,7 +2222,13 @@ export default function App() {
         </header>
 
         {/* 3. Main Workspace Canvas */}
-        <main className="flex-1 flex flex-col p-4 md:p-8 max-w-6xl mx-auto w-full overflow-y-auto pb-24 md:pb-10 relative z-10">
+        <main
+          className={`flex-1 flex flex-col max-w-6xl mx-auto w-full overflow-y-auto relative z-10 ${
+            activeTab === 'quests'
+              ? 'px-4 pt-4 pb-0 md:p-8 md:pb-10'
+              : 'p-4 pb-[calc(var(--mobile-nav-height,3.5rem)+env(safe-area-inset-bottom,0px)+1.5rem)] md:p-8 md:pb-10'
+          }`}
+        >
           {activeTab === 'dashboard' && (
             <Dashboard
               character={state.character}
@@ -2162,38 +2400,43 @@ export default function App() {
           )}
         </main>
 
-        {/* 4. Mobile Thumb-Zone Bottom Command Dock (56px height) */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 h-14 bg-[#0B0B0E] border-t border-[#24242C] grid grid-cols-5 z-30">
-          {MOBILE_PRIMARY_TABS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => navigateToTab(item.id)}
-                className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
-                  isActive ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                {isActive && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
-                <Icon className={`w-4 h-4 mb-0.5 ${isActive ? 'text-red-500' : ''}`} />
-                <span className="text-[10px] font-display whitespace-nowrap">{item.label}</span>
-              </button>
-            );
-          })}
-          <button
-            onClick={() => {
-              setMobileMenuOpen(prev => !prev);
-              playSound('click', state.settings.soundEnabled);
-            }}
-            className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
-              mobileMenuOpen ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
-            }`}
-          >
-            {mobileMenuOpen && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
-            {mobileMenuOpen ? <X className="w-4 h-4 mb-0.5 text-red-500" /> : <Menu className="w-4 h-4 mb-0.5" />}
-            <span className="text-[10px] font-display whitespace-nowrap">Commands</span>
-          </button>
+        {/* 4. Mobile Thumb-Zone Bottom Command Dock (56px bar + safe-area inset) */}
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0B0B0E] border-t border-[#24242C] pb-[env(safe-area-inset-bottom,0px)] z-30"
+        >
+          <div className="h-14 grid grid-cols-5">
+            {MOBILE_PRIMARY_TABS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => navigateToTab(item.id)}
+                  className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
+                    isActive ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  {isActive && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
+                  <Icon className={`w-4 h-4 mb-0.5 ${isActive ? 'text-red-500' : ''}`} />
+                  <span className="text-[10px] font-display whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
+            <button
+              onClick={() => {
+                setMobileMenuOpen(prev => !prev);
+                playSound('click', state.settings.soundEnabled);
+              }}
+              className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
+                mobileMenuOpen ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              {mobileMenuOpen && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
+              {mobileMenuOpen ? <X className="w-4 h-4 mb-0.5 text-red-500" /> : <Menu className="w-4 h-4 mb-0.5" />}
+              <span className="text-[10px] font-display whitespace-nowrap">Commands</span>
+            </button>
+          </div>
         </nav>
 
         {/* Mobile Slide-Up Command Drawer */}
@@ -2203,7 +2446,7 @@ export default function App() {
             onClick={() => setMobileMenuOpen(false)}
           >
             <div
-              className="w-full max-h-[80vh] bg-[#121216] border-t border-[#383844] p-5 pb-20 overflow-y-auto space-y-5"
+              className="w-full max-h-[80vh] bg-[#121216] border-t border-[#383844] p-5 pb-[calc(var(--mobile-nav-height,3.5rem)+env(safe-area-inset-bottom,0px)+1.5rem)] overflow-y-auto space-y-5"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between border-b border-[#24242C] pb-3">
@@ -2248,50 +2491,134 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="pt-2 border-t border-[#24242C]">
-                <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
-              </div>
+              <PWAInstallButton
+                variant="sidebar"
+                soundEnabled={state.settings.soundEnabled}
+                className="pt-2 border-t border-[#24242C]"
+              />
             </div>
           </div>
         )}
 
         {/* BRUTALIST CRIMSON/WHITE LEVEL UP OVERLAY */}
         {levelUpAlert && (
-          <div className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 animate-fadeIn">
-            <div className="relative max-w-sm w-full bg-[#121216] border border-[#383844] p-8 rounded-[2px] text-center space-y-6 shadow-[0_24px_48px_rgba(0,0,0,0.95)] animate-scaleUp overflow-hidden">
-              <div className="h-[2px] w-full bg-red-600 absolute top-0 left-0 animate-level-slash" />
+          <div
+            className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 animate-fadeIn"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="level-up-modal-title"
+          >
+            <div
+              className={`relative max-w-md w-full bg-[#121216] border p-7 sm:p-8 rounded-[2px] text-center space-y-5 shadow-[0_24px_48px_rgba(0,0,0,0.95)] animate-scaleUp overflow-hidden ${
+                levelUpAlert.isMajorMilestone ? 'border-[#DC2626]' : 'border-[#383844]'
+              }`}
+            >
+              <div
+                className={`w-full bg-[#DC2626] absolute top-0 left-0 animate-level-slash ${
+                  levelUpAlert.isMajorMilestone ? 'h-[3px]' : 'h-[2px]'
+                }`}
+              />
 
-              <div className="flex flex-col items-center gap-2">
-                <span className="text-[11px] font-display tracking-widest text-red-500 uppercase">
-                  Progression Milestone
+              <div className="flex flex-col items-center gap-1.5">
+                <span className="text-[11px] font-mono tracking-[0.16em] text-[#DC2626] uppercase font-semibold">
+                  {levelUpAlert.milestone
+                    ? `Major Milestone · Level ${levelUpAlert.milestone.level}`
+                    : levelUpAlert.rankPromoted
+                    ? 'Rank Advancement'
+                    : 'Level Progression'}
                 </span>
-                <h1 className="text-xl font-display text-white">
-                  Level Up Achieved
+                <h1
+                  id="level-up-modal-title"
+                  className="text-xl font-display text-[#FAFAFA] tracking-tight"
+                >
+                  {levelUpAlert.milestone
+                    ? levelUpAlert.milestone.title
+                    : 'Level Up Achieved'}
                 </h1>
+                {levelUpAlert.milestone && (
+                  <span className="text-[11px] font-mono text-[#A1A1AA] uppercase tracking-wider">
+                    {levelUpAlert.milestone.subtitle}
+                  </span>
+                )}
               </div>
 
-              <div className="flex justify-center items-center gap-6 py-5 border-y border-[#24242C] tabular-nums">
-                <div className="text-center">
-                  <span className="text-[10px] text-zinc-500 block font-display">Previous</span>
-                  <span className="text-2xl font-display text-zinc-400">{levelUpAlert.oldLevel}</span>
+              {/* Previous -> Current Level + XP Threshold */}
+              <div className="py-4 border-y border-[#24242C] space-y-3 tabular-nums">
+                <div className="flex justify-center items-center gap-6">
+                  <div className="text-center">
+                    <span className="text-[10px] text-[#71717A] block font-mono uppercase">Previous</span>
+                    <span className="text-2xl font-display text-[#A1A1AA]">{levelUpAlert.oldLevel}</span>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-[#DC2626]" />
+                  <div className="text-center">
+                    <span className="text-[10px] text-[#DC2626] block font-mono uppercase font-semibold">
+                      New Level
+                    </span>
+                    <span className="text-4xl font-display text-[#FAFAFA]">{levelUpAlert.newLevel}</span>
+                  </div>
                 </div>
-                <ChevronRight className="w-5 h-5 text-red-600" />
-                <div className="text-center">
-                  <span className="text-[10px] text-red-400 block font-display">Current</span>
-                  <span className="text-3xl font-display text-white">{levelUpAlert.newLevel}</span>
+
+                <div className="flex items-center justify-center gap-3 text-[11px] font-mono text-[#A1A1AA]">
+                  <span>{levelUpAlert.xpMilestoneAchieved.toLocaleString()} XP Crossed</span>
+                  <span className="text-[#383844]" aria-hidden="true">·</span>
+                  <span className="text-[#FAFAFA]">{levelUpAlert.newRank}</span>
+                  <span className="text-[#383844]" aria-hidden="true">·</span>
+                  <span>Next: {levelUpAlert.nextLevelXpRequired.toLocaleString()} XP</span>
                 </div>
               </div>
 
-              <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
-                Operator capacity expanded. Health and energy reserves have been replenished to maximum.
+              <p className="text-xs text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
+                {levelUpAlert.milestone
+                  ? levelUpAlert.milestone.description
+                  : 'Sustained real-world effort carried you past another threshold. Health and energy reserves have been restored.'}
               </p>
 
-              <button
-                onClick={() => setLevelUpAlert(null)}
-                className="w-full py-3 bg-red-600 hover:bg-red-500 text-white font-display text-xs rounded-[2px] cursor-pointer transition-colors"
-              >
-                Continue
-              </button>
+              {/* Unlocked Rewards & Milestones */}
+              {(levelUpAlert.unlockedRewards.length > 0 || levelUpAlert.newlyUnlockedAchievements.length > 0) && (
+                <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3.5 text-left space-y-2">
+                  <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#71717A]">
+                    Unlocked Through Your Effort
+                  </div>
+                  <ul className="space-y-1.5 text-xs text-[#FAFAFA]">
+                    {levelUpAlert.unlockedRewards.map((item, idx) => (
+                      <li key={`rew_${idx}`} className="flex items-start gap-2 leading-snug">
+                        <span className="text-[#DC2626] font-mono shrink-0">—</span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                    {levelUpAlert.newlyUnlockedAchievements.map((ach, idx) => (
+                      <li key={`ach_${idx}`} className="flex items-start gap-2 leading-snug text-[#D4D4D8]">
+                        <span className="text-[#DC2626] font-mono shrink-0">—</span>
+                        <span>Achievement: {ach}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                Recorded automatically in My Journey · Progression History
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLevelUpAlert(null);
+                    handleOpenJourneyTab('grown');
+                  }}
+                  className="sm:flex-1 py-3 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors"
+                >
+                  View in My Journey
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLevelUpAlert(null)}
+                  className="sm:flex-1 py-3 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-display text-xs rounded-[2px] cursor-pointer transition-colors"
+                >
+                  Continue
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -2361,7 +2688,25 @@ export default function App() {
           </div>
         )}
 
-        <PWAInstallBanner soundEnabled={state.settings.soundEnabled} />
+        {/* Two-Step Accidental Quest Completion Protection & 10s Undo Toast */}
+        <QuestCompletionConfirmModal
+          quest={
+            pendingQuestCompletionId
+              ? state.quests.find(q => q.id === pendingQuestCompletionId && !q.completed) || null
+              : null
+          }
+          isSubmitting={isConfirmingQuest}
+          onCancel={handleCancelQuestCompletion}
+          onConfirm={handleConfirmQuestCompletion}
+        />
+
+        <QuestCompletionUndoToast
+          receipt={activeQuestReceipt}
+          feedback={questCompletionFeedback}
+          isUndoing={isUndoingQuest}
+          onUndo={handleUndoQuestCompletion}
+          onDismiss={handleDismissQuestToast}
+        />
 
         {isUnlocking && (
           <SystemUnlockTransition

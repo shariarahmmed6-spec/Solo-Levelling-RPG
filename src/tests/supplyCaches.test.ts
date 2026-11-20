@@ -241,7 +241,7 @@ export function runSupplyCacheTests(): { passed: number; results: string[] } {
       )
     };
 
-    // Common: must grant 40..120 coins, 20..60 XP, +1 real potion_hp OR energy_drink, Fragment #24
+    // Common: must grant 25..60 coins, 20..45 XP, +1 real potion_hp OR energy_drink, Fragment #24
     const beforeCommonCoins = state.character!.coins;
     const beforeHp = state.inventory.find((i) => i.id === 'potion_hp')!.quantity;
     const beforeEnergy = state.inventory.find((i) => i.id === 'energy_drink')!.quantity;
@@ -250,12 +250,12 @@ export function runSupplyCacheTests(): { passed: number; results: string[] } {
     assert(openCommon.success && openCommon.loot, 'Opening owned Common crate must succeed');
     assert(getCrateOwnedCount(openCommon.newState, 'crate_common') === 1, 'Common crate must be consumed exactly once (2 -> 1)');
     assert(
-      openCommon.loot.coins >= 40 && openCommon.loot.coins <= 120,
-      `Common coins (${openCommon.loot.coins}) must match truthful preview range 40..120`
+      openCommon.loot.coins >= 25 && openCommon.loot.coins <= 60,
+      `Common coins (${openCommon.loot.coins}) must match truthful preview range 25..60`
     );
     assert(
-      openCommon.loot.xp >= 20 && openCommon.loot.xp <= 60,
-      `Common XP (${openCommon.loot.xp}) must match truthful preview range 20..60`
+      openCommon.loot.xp >= 20 && openCommon.loot.xp <= 45,
+      `Common XP (${openCommon.loot.xp}) must match truthful preview range 20..45`
     );
     assert(
       openCommon.newState.character!.coins === beforeCommonCoins + openCommon.loot.coins,
@@ -277,13 +277,13 @@ export function runSupplyCacheTests(): { passed: number; results: string[] } {
       'Opening must append a structured record to crateHistory'
     );
 
-    // Rare
+    // Rare: 75..160 base (+40 bonus if all rare frames owned -> max 200)
     const openRare = openChest(openCommon.newState, 'chest_rare');
     assert(openRare.success && openRare.loot, 'Opening owned Rare crate must succeed');
     assert(getCrateOwnedCount(openRare.newState, 'chest_rare') === 1, 'Rare crate must be consumed exactly once (2 -> 1)');
     assert(
-      openRare.loot.coins >= 100 && openRare.loot.coins <= 375,
-      `Rare coins (${openRare.loot.coins}) must be within truthful range`
+      openRare.loot.coins >= 75 && openRare.loot.coins <= 200,
+      `Rare coins (${openRare.loot.coins}) must be within truthful range 75..200`
     );
 
     // Epic: must discover Fragment #57 on first Epic/Legendary
@@ -295,7 +295,7 @@ export function runSupplyCacheTests(): { passed: number; results: string[] } {
       'First Epic/Legendary crate must discover Fragment #57'
     );
 
-    // Legendary (open 1st -> unlocks Sovereign Noir + Shadow Monarch Legacy; open 2nd -> zero duplicates, +500 bonus reserve)
+    // Legendary (open 1st -> unlocks Sovereign Noir + Shadow Monarch Legacy; open 2nd -> zero duplicates, +250 bonus reserve)
     const openLeg1 = openChest(openEpic.newState, 'chest_legendary');
     assert(openLeg1.success && openLeg1.loot, 'Opening 1st Legendary crate must succeed');
     assert(getCrateOwnedCount(openLeg1.newState, 'chest_legendary') === 1, 'Legendary crate consumed 2 -> 1');
@@ -313,8 +313,8 @@ export function runSupplyCacheTests(): { passed: number; results: string[] } {
     assert(getCrateOwnedCount(openLeg2.newState, 'chest_legendary') === 0, 'Legendary crate consumed 1 -> 0');
     assert(!openLeg2.loot.frameId, '2nd Legendary must not duplicate Sovereign Noir frame');
     assert(
-      openLeg2.loot.coins >= 1300,
-      `2nd Legendary must include +500 bonus coin reserve (got ${openLeg2.loot.coins})`
+      openLeg2.loot.coins >= 700,
+      `2nd Legendary must include +250 bonus coin reserve (got ${openLeg2.loot.coins})`
     );
     const titleCount = openLeg2.newState.character!.titles.filter((t) => t === 'Shadow Monarch Legacy').length;
     assert(titleCount === 1, 'Titles must never duplicate');

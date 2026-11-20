@@ -17,13 +17,18 @@ export default function FocusMode({ onCompleteSession, soundEnabled }: FocusMode
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const computeFocusRewards = (mins: number) => {
+    const xp = Math.max(10, Math.round(mins * 0.75) + (mins >= 45 ? 10 : mins >= 25 ? 5 : 0));
+    const coins = Math.max(5, Math.round(mins * 0.45));
+    return { xp, coins };
+  };
+
   const handleFinished = useCallback(() => {
     setIsRunning(false);
     setIsPaused(false);
     setIsCompleted(true);
 
-    const xpReward = duration * 2 + 10;
-    const coinsReward = duration;
+    const { xp: xpReward, coins: coinsReward } = computeFocusRewards(duration);
 
     setRewardsCollected({ xp: xpReward, coins: coinsReward });
     onCompleteSession(duration, xpReward, coinsReward);
@@ -230,7 +235,7 @@ export default function FocusMode({ onCompleteSession, soundEnabled }: FocusMode
             <div className="border-t border-[#24242C] pt-3 flex justify-between items-center text-[11px] font-mono tabular-nums">
               <span className="text-[#71717A] uppercase tracking-wider">Projected Yield</span>
               <span className="text-[#FAFAFA] font-semibold">
-                +{duration * 2 + 10} XP · +{duration} Coins
+                +{computeFocusRewards(duration).xp} XP · +{computeFocusRewards(duration).coins} Coins
               </span>
             </div>
           </div>

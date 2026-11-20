@@ -1,4 +1,5 @@
 import { UserGoal, Mission, Quest, Character } from '../types';
+import { QUEST_REWARD_TIERS, calculateMissionXpNeeded } from '../data/progressionData';
 
 export type GoalCategory =
   | 'Education'
@@ -302,7 +303,7 @@ export function createPersonalizedMission(goal: UserGoal, index: number): Missio
     description: `Tactical directive focused on "${goal.text}". Execute consistent milestones to achieve progressive mastery.`,
     level: 1,
     xp: 0,
-    xpNeeded: 100,
+    xpNeeded: calculateMissionXpNeeded(1),
     rank: 'Initiate Practitioner',
     streak: 0,
     goalCategory: goal.category,
@@ -364,8 +365,8 @@ export function createPersonalizedMission(goal: UserGoal, index: number): Missio
       hp: 4,
       maxHp: 4,
       completed: false,
-      rewardCoins: 750,
-      rewardXp: 1500,
+      rewardCoins: 300,
+      rewardXp: 350,
       rewardTitle: `${missionName} Vanguard`,
       tasks: [
         {
@@ -434,15 +435,16 @@ export function generateGoalQuests(goals: UserGoal[], dateStr: string): Quest[] 
 
     const priorityBadge = isTopPriority ? ' [PRIORITY #1]' : ` [PRIORITY #${goal.priority}]`;
 
+    const diff = isTopPriority ? 'hard' : 'medium';
     quests.push({
       id: `q_goal_${dateStr}_${idx}`,
       text: `${icon} ${missionName.toUpperCase()}${priorityBadge}: Execute dedicated action towards "${goal.text}" (45-90 min session)`,
-      difficulty: isTopPriority ? 'hard' : 'medium',
+      difficulty: diff,
       category: categoryStat,
       completed: false,
       date: dateStr,
-      xpReward: isTopPriority ? 50 : 35,
-      coinReward: isTopPriority ? 60 : 40
+      xpReward: QUEST_REWARD_TIERS[diff].xp,
+      coinReward: QUEST_REWARD_TIERS[diff].coins
     });
   });
 

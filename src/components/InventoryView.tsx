@@ -264,6 +264,7 @@ export default function InventoryView({
           totalFragmentsCollected={totalFragmentsCollected}
           streakDays={streakDays}
           longestStreakDays={longestStreakDays}
+          unlockedAchievementsCount={(fullState?.achievements || []).filter((a) => a.unlocked).length}
           founderClaimed={founderClaimed}
           allLegacyRelicsUnlocked={allLegacyRelicsUnlocked}
         />

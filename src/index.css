@@ -19,6 +19,7 @@
    ------------------------------------------------------------- */
 :root,
 [data-theme="dark-cyber"] {
+  --mobile-nav-height: 3.5rem;
   --theme-bg-primary: #060608;
   --theme-bg-inset: #08080A;
   --theme-bg-secondary: #0B0B0E;

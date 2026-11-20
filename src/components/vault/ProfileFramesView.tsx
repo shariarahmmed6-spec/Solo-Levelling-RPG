@@ -5,6 +5,7 @@ import {
   DEFAULT_FRAME_ID,
   FrameEligibilityContext,
   evaluateFrameProgression,
+  evaluateFramePurchaseEligibility,
   getFrameById,
   isFrameCoinPurchasable,
   isFrameOwned
@@ -45,6 +46,7 @@ interface ProfileFramesViewProps {
   totalFragmentsCollected: number;
   streakDays: number;
   longestStreakDays?: number;
+  unlockedAchievementsCount?: number;
   founderClaimed?: boolean;
   allLegacyRelicsUnlocked?: boolean;
 }
@@ -59,6 +61,7 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
   totalFragmentsCollected,
   streakDays,
   longestStreakDays = 0,
+  unlockedAchievementsCount = 0,
   founderClaimed = false,
   allLegacyRelicsUnlocked = false
 }) => {
@@ -90,6 +93,7 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
       level: character.level,
       currentStreak: streakDays,
       longestStreak: Math.max(streakDays, longestStreakDays),
+      unlockedAchievementsCount,
       discoveredFragments: totalFragmentsCollected,
       founderClaimed,
       allLegacyRelicsUnlocked
@@ -98,6 +102,7 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
       character.level,
       streakDays,
       longestStreakDays,
+      unlockedAchievementsCount,
       totalFragmentsCollected,
       founderClaimed,
       allLegacyRelicsUnlocked
@@ -227,6 +232,16 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
       return;
     }
 
+    const purchaseEval = evaluateFramePurchaseEligibility(frame, eligibilityCtx);
+    if (!purchaseEval.eligible) {
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'info',
+        text: purchaseEval.requirementError || `${frame.name} requires: ${frame.unlockRequirement}.`
+      });
+      return;
+    }
+
     if (character.coins < frame.coinCost) {
       const shortfall = frame.coinCost - character.coins;
       playSound('failure', soundEnabled);
@@ -251,6 +266,17 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
       setFeedback({
         type: 'info',
         text: `${frame.name} is already owned. No coins were deducted.`
+      });
+      return;
+    }
+
+    const purchaseEval = evaluateFramePurchaseEligibility(frame, eligibilityCtx);
+    if (!purchaseEval.eligible) {
+      playSound('failure', soundEnabled);
+      setConfirmModal(null);
+      setFeedback({
+        type: 'error',
+        text: purchaseEval.requirementError || `Progression requirements not met for ${frame.name}.`
       });
       return;
     }
@@ -309,6 +335,7 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
   const previewFrame = getFrameById(previewFrameId);
   const previewIsOwned = checkOwned(previewFrame);
   const previewEval = evaluateFrameProgression(previewFrame, eligibilityCtx);
+  const previewPurchaseEval = evaluateFramePurchaseEligibility(previewFrame, eligibilityCtx);
   const previewIsEquipped = previewFrame.id === equippedFrameId;
 
   return (
@@ -368,10 +395,25 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
                 type="button"
                 disabled={busyFrameId !== null}
                 onClick={() => handleOpenCoinUnlock(previewFrame)}
-                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 rounded-[2px] bg-[#1A1A20] hover:bg-[#24242C] border border-[#DC2626]/60 text-[#FAFAFA] font-mono text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer tabular-nums"
+                className={`min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 rounded-[2px] border font-mono text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer tabular-nums ${
+                  previewPurchaseEval.eligible && character.coins >= previewFrame.coinCost
+                    ? 'bg-[#DC2626] hover:bg-[#B91C1C] border-[#DC2626] text-[#FAFAFA]'
+                    : 'bg-[#1A1A20] hover:bg-[#24242C] border-[#383844] text-[#A1A1AA]'
+                }`}
               >
-                <Coins className="w-3.5 h-3.5 text-[#DC2626]" />
-                <span>Unlock · {previewFrame.coinCost.toLocaleString()} Coins</span>
+                {previewPurchaseEval.eligible ? (
+                  <>
+                    <Coins className="w-3.5 h-3.5 text-[#DC2626]" />
+                    <span>Unlock · {previewFrame.coinCost.toLocaleString()} Coins</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-[#71717A]" />
+                    <span>
+                      {previewFrame.coinCost.toLocaleString()} Coins · {previewPurchaseEval.progressLabel || 'Gate Locked'}
+                    </span>
+                  </>
+                )}
               </button>
             ) : (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-[#A1A1AA] font-mono text-[11px] uppercase tracking-wider">
@@ -546,7 +588,11 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
             {lockedFrames.map((frame) => {
               const isPreviewed = previewFrame.id === frame.id;
               const isCoinPurchasable = isFrameCoinPurchasable(frame);
-              const canAfford = isCoinPurchasable && character.coins >= (frame.coinCost || 0);
+              const purchaseEval = evaluateFramePurchaseEligibility(frame, eligibilityCtx);
+              const canAfford =
+                isCoinPurchasable &&
+                purchaseEval.eligible &&
+                character.coins >= (frame.coinCost || 0);
               const evalRes = evaluateFrameProgression(frame, eligibilityCtx);
               const isBusy = busyFrameId === frame.id;
 
@@ -586,7 +632,11 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
                           {frame.rarity}
                         </span>
                         <span className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
-                          {evalRes.eligible ? 'Ready' : 'Locked'}
+                          {evalRes.eligible
+                            ? 'Ready'
+                            : isCoinPurchasable && !purchaseEval.eligible
+                            ? 'Gate Locked'
+                            : 'Locked'}
                         </span>
                       </div>
                       <h4 className="font-display text-sm text-[#FAFAFA] tracking-tight truncate">
@@ -595,9 +645,9 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
                       <p className="text-[11px] text-[#A1A1AA] font-mono leading-snug">
                         {frame.unlockRequirement}
                       </p>
-                      {evalRes.progressLabel && frame.unlockType !== 'coins' && (
+                      {(isCoinPurchasable ? purchaseEval.progressLabel : evalRes.progressLabel) && (
                         <p className="text-[10px] text-[#71717A] font-mono uppercase tracking-wider">
-                          {evalRes.progressLabel}
+                          {isCoinPurchasable ? purchaseEval.progressLabel : evalRes.progressLabel}
                         </p>
                       )}
                     </div>
@@ -629,8 +679,20 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
                             : 'bg-[#0B0B0E] border border-[#24242C] hover:border-[#DC2626]/60 text-[#A1A1AA]'
                         }`}
                       >
-                        <Coins className="w-3.5 h-3.5 text-[#DC2626]" />
-                        <span>Unlock · {frame.coinCost.toLocaleString()}</span>
+                        {purchaseEval.eligible ? (
+                          <>
+                            <Coins className={`w-3.5 h-3.5 ${canAfford ? 'text-[#FAFAFA]' : 'text-[#DC2626]'}`} />
+                            <span>Unlock · {frame.coinCost.toLocaleString()}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3 h-3 text-[#71717A]" />
+                            <span>
+                              {frame.requiredLevel ? `Lv. ${frame.requiredLevel} · ` : ''}
+                              {frame.coinCost.toLocaleString()} CR
+                            </span>
+                          </>
+                        )}
                       </button>
                     ) : (
                       <button
