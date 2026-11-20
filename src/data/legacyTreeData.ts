@@ -782,8 +782,22 @@ export function evaluateLegacyTree(state: AppState): {
   const stageChanged = previousStage !== nextStage;
   currentTree.stage = nextStage;
 
-  // Total Leaves calculation: Completed quests * 5 + unlocked milestones * 25 + active days * 3
-  currentTree.totalLeaves = (totalCompletedQuests * 5) + (unlockedCount * 25) + (totalActiveDays * 3);
+  // Total Leaves calculation:
+  // Completed quests * 5 + unlocked milestones * 25 + active days * 3
+  // + real personal memories (15 each) + completed ambitions (20 each) + personal accomplishments (10 each)
+  const personalMemoriesCount = state.personalJourney?.memories?.length || 0;
+  const completedAmbitionsCount = (state.personalJourney?.identity?.longTermAmbitions || []).filter(
+    (a) => a.status === 'completed'
+  ).length;
+  const customAccomplishmentsCount = state.personalJourney?.customAccomplishments?.length || 0;
+
+  currentTree.totalLeaves =
+    (totalCompletedQuests * 5) +
+    (unlockedCount * 25) +
+    (totalActiveDays * 3) +
+    (personalMemoriesCount * 15) +
+    (completedAmbitionsCount * 20) +
+    (customAccomplishmentsCount * 10);
 
   return {
     updatedTree: currentTree,

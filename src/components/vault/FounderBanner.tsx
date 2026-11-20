@@ -1,80 +1,128 @@
-import React from 'react';
-import { Sparkles, Shield, Award, CheckCircle2, Key, Clock } from 'lucide-react';
+import React, { useState } from 'react';
+import { Shield, Award, CheckCircle2, Key, Bookmark, Lock, Loader2, AlertCircle } from 'lucide-react';
 import { playSound } from '../../utils/sound';
 
 interface FounderBannerProps {
   isClaimed: boolean;
-  onClaim: () => void;
+  isAuthenticated?: boolean;
+  onClaim: () => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string } | void;
   soundEnabled: boolean;
 }
 
 export const FounderBanner: React.FC<FounderBannerProps> = ({
   isClaimed,
+  isAuthenticated = false,
   onClaim,
   soundEnabled
 }) => {
-  const handleClaim = () => {
-    playSound('achievement', soundEnabled);
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate?.([60, 100, 150]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const handleClaim = async () => {
+    if (isClaimed || isSubmitting) return;
+
+    if (!isAuthenticated) {
+      playSound('failure', soundEnabled);
+      setStatusMessage('Sign in with a verified Google account to verify Founder Collection Cohort 001 eligibility.');
+      return;
     }
-    onClaim();
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await onClaim();
+      if (res && !res.success) {
+        playSound('failure', soundEnabled);
+        setStatusMessage(res.error || 'Unable to verify Founder Collection eligibility.');
+        return;
+      }
+      playSound('achievement', soundEnabled);
+      if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+        navigator.vibrate?.([60, 100, 150]);
+      }
+    } catch (err: any) {
+      playSound('failure', soundEnabled);
+      setStatusMessage(err?.message || 'Founder verification failed. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-amber-500/40 bg-gradient-to-r from-[#1E1706] via-[#120F05] to-[#1E1706] p-5 shadow-[0_0_30px_rgba(245,158,11,0.12)]">
-      {/* Laser sweep animation for founder exclusivity */}
-      <div className="absolute inset-0 bg-gradient-to-r from-transparent via-amber-400/5 to-transparent pointer-events-none animate-laser-sweep" />
-
-      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5 relative z-10">
-        {/* Left side: Information & Lore */}
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2 text-amber-400 font-mono text-xs tracking-widest uppercase font-bold">
-            <Sparkles className="w-4 h-4 animate-spin" />
-            <span>Limited Legacy • Founder Vanguard Collection</span>
+    <div className="rounded-[2px] border border-[#DC2626]/60 bg-[#121216] p-5 space-y-3">
+      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 text-[#DC2626] font-mono text-[11px] tracking-[0.14em] uppercase font-semibold">
+            <Bookmark className="w-3.5 h-3.5" />
+            <span>Founder Vanguard Archive · Cohort 001</span>
           </div>
-          <h3 className="text-lg font-bold text-white tracking-wide">
-            Commemorating the First 1,000 ARISE Awakened Hunters
+          <h3 className="font-display text-base text-[#FAFAFA] tracking-tight">
+            First 1,000 Operators Legacy Allocation
           </h3>
-          <p className="text-xs text-amber-200/80 max-w-2xl leading-relaxed">
-            As an early pioneer, claim your permanent legacy relics. These items will never be sold, re-issued, or available again once the Founder Vanguard window closes. Provides pure cosmetic prestige and identity.
+          <p className="text-xs text-[#A1A1AA] max-w-2xl leading-relaxed">
+            Claim your permanent archival identifiers. Restricted to verified ARISE Cloud accounts; zero pay-to-win advantage.
           </p>
 
-          {/* Relic Badges Preview */}
-          <div className="flex flex-wrap items-center gap-2 pt-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-amber-500/30 text-[11px] font-mono text-amber-300">
-              <Key className="w-3 h-3 text-amber-400" />
+          <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-mono text-[#A1A1AA]">
+            <span className="inline-flex items-center gap-1.5">
+              <Key className="w-3.5 h-3.5 text-[#DC2626]" />
               <span>Fragment #001: Genesis Seed</span>
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-amber-500/30 text-[11px] font-mono text-amber-300">
-              <Award className="w-3 h-3 text-amber-400" />
-              <span>Title: Pioneer 001</span>
+            <span className="text-[#383844]">·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Award className="w-3.5 h-3.5 text-[#DC2626]" />
+              <span>Title: System Founder</span>
             </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 border border-amber-500/30 text-[11px] font-mono text-amber-300">
-              <Shield className="w-3 h-3 text-amber-400" />
-              <span>Frame: Founder Vanguard</span>
+            <span className="text-[#383844]">·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 text-[#DC2626]" />
+              <span>Frame: Founder Vanguard 001</span>
             </span>
           </div>
         </div>
 
-        {/* Right side: Claim CTA */}
         <div className="w-full lg:w-auto shrink-0">
           {isClaimed ? (
-            <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-300 font-mono text-xs font-bold shadow-inner">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              <span>Founder Relics Claimed</span>
+            <div className="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-[#FAFAFA] font-mono text-xs font-semibold uppercase tracking-wider">
+              <CheckCircle2 className="w-4 h-4 text-[#DC2626]" />
+              <span>Founder Archive Claimed</span>
             </div>
+          ) : !isAuthenticated ? (
+            <button
+              type="button"
+              onClick={() => void handleClaim()}
+              className="w-full lg:w-auto min-h-[44px] py-2.5 px-5 rounded-[2px] font-mono text-xs font-semibold tracking-wider uppercase bg-[#0B0B0E] border border-[#383844] hover:border-[#DC2626]/60 text-[#A1A1AA] transition-colors flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5 text-[#DC2626]" />
+              <span>Verified Account Required</span>
+            </button>
           ) : (
             <button
-              onClick={handleClaim}
-              className="w-full lg:w-auto py-2.5 px-5 rounded-xl font-mono text-xs font-bold tracking-wider uppercase bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black shadow-[0_0_20px_rgba(251,191,36,0.4)] transition-all flex items-center justify-center gap-2 cursor-pointer"
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => void handleClaim()}
+              className="w-full lg:w-auto min-h-[44px] py-2.5 px-5 rounded-[2px] font-mono text-xs font-semibold tracking-wider uppercase bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-[#FAFAFA] transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Sparkles className="w-4 h-4" />
-              <span>Claim Founder Legacy</span>
+              {isSubmitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Shield className="w-4 h-4" />
+              )}
+              <span>{isSubmitting ? 'Verifying Allocation' : 'Claim Founder Legacy'}</span>
             </button>
           )}
         </div>
       </div>
+
+      {statusMessage && (
+        <div
+          role="status"
+          className="flex items-center gap-2 px-3 py-2 rounded-[2px] bg-[#0B0B0E] border border-[#DC2626]/50 text-[#FAFAFA] font-mono text-[11px]"
+        >
+          <AlertCircle className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
     </div>
   );
 };

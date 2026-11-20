@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode, SystemFragment } from './types';
+import React, { useState, useEffect, useRef } from 'react';
+import { AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode, SupplyCrateId, PersonalJourneyData } from './types';
 import {
   getInitialState,
   checkInDaily,
@@ -12,14 +12,51 @@ import {
   logFaith,
   getTodayDateString,
   generateDailyQuests,
-  defaultMissions
+  defaultMissions,
+  CrateOpenLoot
 } from './utils/state';
-import { playSound } from './utils/sound';
+import { playSound, syncSoundSettings } from './utils/sound';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from './data/systemFragmentsData';
+import {
+  getThemeCatalogItem,
+  isThemeUnlocked,
+  ORIGIN_REQUIRED_FRAGMENTS,
+  STANDARD_FREE_THEMES
+} from './data/themesData';
+import {
+  DEFAULT_FRAME_ID,
+  evaluateFrameProgression,
+  extractFrameEligibilityContext,
+  getFrameCatalogItem,
+  isFrameCoinPurchasable,
+  isFrameOwned,
+  resolveAuthorizedFrames,
+  resolveEquippedFrame
+} from './data/profileFramesData';
+import {
+  claimEarnedCrateInState,
+  getLocalDateKey
+} from './data/supplyCachesData';
 import { ProfileAvatar, DEFAULT_ARISE_AVATAR } from './components/ProfileAvatar';
 import { EditSystemIdentityModal } from './components/identity/EditSystemIdentityModal';
+import { saveAvatarToStorage, getAvatarFromStorage, removeAvatarFromStorage } from './utils/avatarStorage';
+import {
+  auth,
+  saveStateToCloud,
+  fetchStateFromCloud,
+  unlockThemeWithTransaction,
+  unlockOriginThemeWithTransaction,
+  saveThemeSelectionToCloud,
+  unlockFrameWithTransaction,
+  claimProgressionFrameWithTransaction,
+  saveEquippedFrameToCloud,
+  claimFounderAllocationWithTransaction,
+  claimEarnedCrateWithTransaction,
+  openSupplyCrateWithTransaction
+} from './services/firebase';
+import { syncUserGuildMemberFrame } from './services/guildService';
+import { User, onAuthStateChanged } from 'firebase/auth';
 
-// View Imports
 import Dashboard from './components/Dashboard';
 import QuestsList from './components/QuestsList';
 import StatsView from './components/StatsView';
@@ -40,8 +77,10 @@ import { calculateMissionDay } from './utils/missionDay';
 import { PWAInstallButton, PWAInstallBanner } from './components/PWAInstallPrompt';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ThemeProvider } from './context/ThemeContext';
+import { GuildHubView } from './components/guilds/GuildHubView';
+import { MyJourneyView, JourneyDimensionTab } from './components/journey/MyJourneyView';
+import { normalizePersonalJourney } from './data/journeyData';
 
-// Icons for navigation
 import {
   Home,
   Compass,
@@ -55,142 +94,290 @@ import {
   Settings as SettingsIcon,
   Lock,
   Flame,
-  Zap,
-  ChevronRight,
-  Sparkles,
   Clock,
-  TreePine
+  TreePine,
+  Shield,
+  ChevronRight,
+  Menu,
+  X,
+  Bookmark
 } from 'lucide-react';
 
+interface NavGroup {
+  section: string;
+  items: { id: string; label: string; icon: React.ComponentType<{ className?: string }> }[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    section: 'Command',
+    items: [
+      { id: 'dashboard', label: 'Overview', icon: Home },
+      { id: 'journey', label: 'My Journey', icon: Bookmark },
+      { id: 'quests', label: 'Daily Quests', icon: Compass },
+      { id: 'focus', label: 'Focus Timer', icon: Clock }
+    ]
+  },
+  {
+    section: 'Progression',
+    items: [
+      { id: 'stats', label: 'Attributes', icon: Activity },
+      { id: 'legacy-tree', label: 'Legacy Tree', icon: TreePine },
+      { id: 'achievements', label: 'Achievements', icon: Trophy },
+      { id: 'analytics', label: 'Analytics', icon: BarChart2 }
+    ]
+  },
+  {
+    section: 'Chronicle',
+    items: [
+      { id: 'life-calendar', label: 'Life Calendar', icon: Calendar },
+      { id: 'calendar', label: 'Consistency Map', icon: CalendarDays },
+      { id: 'trackers', label: 'Activity Logs', icon: Brain }
+    ]
+  },
+  {
+    section: 'Network & Vault',
+    items: [
+      { id: 'guilds', label: 'Guilds', icon: Shield },
+      { id: 'inventory', label: 'Vault & Armory', icon: Box }
+    ]
+  },
+  {
+    section: 'System',
+    items: [
+      { id: 'settings', label: 'Settings', icon: SettingsIcon }
+    ]
+  }
+];
+
+const MOBILE_PRIMARY_TABS = [
+  { id: 'dashboard', label: 'Overview', icon: Home },
+  { id: 'journey', label: 'Journey', icon: Bookmark },
+  { id: 'quests', label: 'Quests', icon: Compass },
+  { id: 'inventory', label: 'Vault', icon: Box }
+];
+
+function AriseBrandMark({ className = 'w-5 h-5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+      <path d="M12 2.5L21.5 20H2.5L12 2.5Z" stroke="currentColor" strokeWidth="1.75" />
+      <path d="M12 9L16 17H8L12 9Z" fill="#DC2626" />
+    </svg>
+  );
+}
+
+export function normalizeHydratedAppState(raw: any): AppState {
+  const base = getInitialState();
+  if (!raw || typeof raw !== 'object') {
+    return base;
+  }
+
+  const parsed: AppState = {
+    ...base,
+    ...raw,
+    settings: {
+      ...base.settings,
+      ...(raw.settings || {})
+    },
+    streak: {
+      ...base.streak,
+      ...(raw.streak || {})
+    },
+    quests: Array.isArray(raw.quests) ? raw.quests : base.quests,
+    achievements: Array.isArray(raw.achievements) ? raw.achievements : base.achievements,
+    inventory: Array.isArray(raw.inventory) ? raw.inventory : base.inventory,
+    fitnessLogs: Array.isArray(raw.fitnessLogs) ? raw.fitnessLogs : base.fitnessLogs,
+    learningLogs: Array.isArray(raw.learningLogs) ? raw.learningLogs : base.learningLogs,
+    businessLogs: Array.isArray(raw.businessLogs) ? raw.businessLogs : base.businessLogs,
+    faithLogs: Array.isArray(raw.faithLogs) ? raw.faithLogs : base.faithLogs,
+    xpHistory: raw.xpHistory && typeof raw.xpHistory === 'object' ? raw.xpHistory : base.xpHistory,
+    questPlanner: raw.questPlanner
+      ? {
+          ...base.questPlanner!,
+          ...raw.questPlanner,
+          worshipStreaks: {
+            ...base.questPlanner!.worshipStreaks,
+            ...(raw.questPlanner.worshipStreaks || {})
+          },
+          completedActsToday: Array.isArray(raw.questPlanner.completedActsToday)
+            ? raw.questPlanner.completedActsToday
+            : []
+        }
+      : base.questPlanner,
+    lifeCalendarSettings: raw.lifeCalendarSettings
+      ? {
+          ...base.lifeCalendarSettings!,
+          ...raw.lifeCalendarSettings,
+          customMilestones: Array.isArray(raw.lifeCalendarSettings.customMilestones)
+            ? raw.lifeCalendarSettings.customMilestones
+            : []
+        }
+      : base.lifeCalendarSettings,
+    lifeReflections: raw.lifeReflections && typeof raw.lifeReflections === 'object' ? raw.lifeReflections : {},
+    lifeHistoryArchive: raw.lifeHistoryArchive && typeof raw.lifeHistoryArchive === 'object' ? raw.lifeHistoryArchive : {},
+    systemFragments:
+      Array.isArray(raw.systemFragments) && raw.systemFragments.length > 0
+        ? raw.systemFragments
+        : INITIAL_SYSTEM_FRAGMENTS,
+    founderClaimed: raw.founderClaimed ?? false,
+    crateHistory: Array.isArray(raw.crateHistory) ? raw.crateHistory : [],
+    crateClaims: Array.isArray(raw.crateClaims) ? raw.crateClaims : []
+  };
+
+  if (!parsed.missions || parsed.missions.length === 0) {
+    parsed.missions = defaultMissions;
+  } else {
+    parsed.missions = parsed.missions.map((m: any) => {
+      if (m.id === 'creator' && m.name !== 'Creator Economy') {
+        return {
+          ...m,
+          name: 'Creator Economy',
+          icon: '💼',
+          description: 'Build valuable skills, create digital assets, participate in freelancing contests, grow your online presence, and eventually earn money.',
+          rank: 'Novice Freelancer',
+          stats: {
+            videosCreated: m.stats?.videosPublished || 0,
+            contestsSubmitted: m.stats?.contestsSubmitted || 0,
+            contestsWon: m.stats?.contestsWon || 0,
+            incomeEarned: m.stats?.incomeEarned || 0,
+            deepWorkHours: m.stats?.deepWorkHours || 0,
+            skillsLearned: m.stats?.skillsLearned || [],
+            ideas: m.stats?.ideas || []
+          },
+          weeklyObjectives: [
+            { id: 'creator_w_contest', text: 'Submit 2 Freelancer Contest Entries', current: 0, target: 2, completed: false, unit: 'Entries' },
+            { id: 'creator_w_video', text: 'Complete 1 YouTube Video Cycle', current: 0, target: 1, completed: false, unit: 'Video' }
+          ],
+          monthlyObjectives: [
+            { id: 'creator_m_contests', text: 'Submit 8 Freelancer Contests', current: 0, target: 8, completed: false, unit: 'Contests' },
+            { id: 'creator_m_videos', text: 'Publish 4 YouTube videos', current: 0, target: 4, completed: false, unit: 'Videos' },
+            { id: 'creator_m_skills', text: 'Learn 4 new professional skills', current: 0, target: 4, completed: false, unit: 'Skills' }
+          ],
+          bossBattle: {
+            name: 'The Freelance & Algorithm Apex',
+            hp: 3,
+            maxHp: 3,
+            completed: false,
+            rewardCoins: 1000,
+            rewardXp: 2000,
+            rewardTitle: 'Apex Creator-Entrepreneur',
+            tasks: [
+              { id: 'creator_b_contest', text: 'Submit 2 Contest Entries and Publish 1 Video', current: 0, target: 1, completed: false, unit: 'Milestone' }
+            ]
+          }
+        };
+      }
+      return m;
+    });
+  }
+
+  if (parsed.inventory && !parsed.inventory.some((i: any) => i.id === 'crate_common')) {
+    parsed.inventory.push({
+      id: 'crate_common',
+      name: 'Operative Supply Crate',
+      type: 'crate_common',
+      description: 'Standard tactical drop containing essential coins, recovery supplies, and operative gear.',
+      quantity: 1,
+      rarity: 'common',
+      icon: 'Box'
+    });
+  }
+
+  if (parsed.character) {
+    const defaultStatBlock = { level: 1, xp: 0, xpNeeded: 50 };
+    const existingStats = (parsed.character.stats || {}) as Partial<Character['stats']>;
+    parsed.character = {
+      ...parsed.character,
+      name: parsed.character.name || 'Operative',
+      avatar: parsed.character.avatar || DEFAULT_ARISE_AVATAR,
+      createdAt: parsed.character.createdAt || getTodayDateString(),
+      level: Number.isFinite(Number(parsed.character.level)) ? Number(parsed.character.level) : 1,
+      rank: parsed.character.rank || 'Rank E',
+      xp: Number.isFinite(Number(parsed.character.xp)) ? Number(parsed.character.xp) : 0,
+      xpNeeded: Number.isFinite(Number(parsed.character.xpNeeded)) ? Number(parsed.character.xpNeeded) : 100,
+      hp: Number.isFinite(Number(parsed.character.hp)) ? Number(parsed.character.hp) : 100,
+      maxHp: Number.isFinite(Number(parsed.character.maxHp)) ? Number(parsed.character.maxHp) : 100,
+      energy: Number.isFinite(Number(parsed.character.energy)) ? Number(parsed.character.energy) : 50,
+      maxEnergy: Number.isFinite(Number(parsed.character.maxEnergy)) ? Number(parsed.character.maxEnergy) : 50,
+      coins: Number.isFinite(Number(parsed.character.coins)) ? Number(parsed.character.coins) : 0,
+      activeTitle: parsed.character.activeTitle || 'The Practitioner',
+      titles: Array.isArray(parsed.character.titles) && parsed.character.titles.length > 0
+        ? parsed.character.titles
+        : ['The Practitioner'],
+      equippedFrame: parsed.character.equippedFrame || 'frame_default',
+      unlockedFrames: Array.isArray(parsed.character.unlockedFrames) && parsed.character.unlockedFrames.length > 0
+        ? parsed.character.unlockedFrames
+        : ['frame_default'],
+      unlockedThemes: Array.isArray(parsed.character.unlockedThemes) && parsed.character.unlockedThemes.length > 0
+        ? parsed.character.unlockedThemes
+        : [...STANDARD_FREE_THEMES],
+      stats: {
+        Strength: existingStats.Strength || { ...defaultStatBlock },
+        Agility: existingStats.Agility || { ...defaultStatBlock },
+        Endurance: existingStats.Endurance || { ...defaultStatBlock },
+        Intelligence: existingStats.Intelligence || { ...defaultStatBlock },
+        Discipline: existingStats.Discipline || { ...defaultStatBlock },
+        Charisma: existingStats.Charisma || { ...defaultStatBlock },
+        Knowledge: existingStats.Knowledge || { ...defaultStatBlock },
+        Faith: existingStats.Faith || { ...defaultStatBlock },
+        Vitality: existingStats.Vitality || { ...defaultStatBlock },
+        Business: existingStats.Business || { ...defaultStatBlock }
+      }
+    };
+  }
+
+  parsed.personalJourney = normalizePersonalJourney(raw.personalJourney, parsed);
+
+  const { updatedFragments } = evaluateSystemFragments(parsed);
+  parsed.systemFragments = updatedFragments;
+  const discoveredCount = updatedFragments.filter(f => f.discoveryDate !== null).length;
+
+  if (!parsed.legacyTree) parsed.legacyTree = INITIAL_LEGACY_TREE;
+  const { updatedTree: evaluatedTree } = evaluateLegacyTree(parsed);
+  parsed.legacyTree = evaluatedTree;
+
+  if (parsed.character) {
+    const rawThemes: string[] = Array.isArray(parsed.character.unlockedThemes)
+      ? parsed.character.unlockedThemes
+      : [];
+    const normalizedSet = new Set<string>([...STANDARD_FREE_THEMES, ...rawThemes]);
+    if (discoveredCount >= ORIGIN_REQUIRED_FRAGMENTS) {
+      normalizedSet.add('origin-protocol');
+    } else {
+      normalizedSet.delete('origin-protocol');
+    }
+    parsed.character.unlockedThemes = Array.from(normalizedSet);
+
+    if (
+      !isThemeUnlocked(
+        parsed.settings.themeMode,
+        parsed.character.unlockedThemes,
+        discoveredCount
+      )
+    ) {
+      parsed.settings.themeMode = 'dark-cyber';
+    }
+
+    const frameCtx = extractFrameEligibilityContext(parsed);
+    const { normalizedUnlocked } = resolveAuthorizedFrames(parsed.character.unlockedFrames, frameCtx);
+    parsed.character.unlockedFrames = normalizedUnlocked;
+    parsed.character.equippedFrame = resolveEquippedFrame(
+      parsed.character.equippedFrame,
+      normalizedUnlocked
+    );
+  }
+
+  return parsed;
+}
+
 export default function App() {
-  // Core Local Storage App State
   const [state, setState] = useState<AppState>(() => {
     const local = localStorage.getItem('solo-leveling-state');
     if (local) {
       try {
         const parsed = JSON.parse(local);
         if (parsed && parsed.settings) {
-          if (!parsed.questPlanner) {
-            parsed.questPlanner = {
-              hscCountdownDays: 210,
-              hscWeakerSubjects: ['Physics', 'Chemistry', 'Math'],
-              gymSchedule: 'push',
-              contentSchedule: 'scripting',
-              availableTimeHours: 8,
-              energyLevel: 'medium',
-              worshipStreaks: {
-                'Salah': 0,
-                'Quran': 0,
-                'Adhkar': 0
-              },
-              missedObligatoryCount: 0,
-              procrastinationModeActive: false,
-              completedActsToday: []
-            };
-          }
-          if (!parsed.missions || parsed.missions.length === 0) {
-            parsed.missions = defaultMissions;
-          } else {
-            // Check and migrate 'creator' mission to the new 'Creator Economy' specification
-            parsed.missions = parsed.missions.map((m: any) => {
-              if (m.id === 'creator' && m.name !== 'Creator Economy') {
-                return {
-                  ...m,
-                  name: 'Creator Economy',
-                  icon: '💼',
-                  description: 'Build valuable skills, create digital assets, participate in freelancing contests, grow your online presence, and eventually earn money.',
-                  rank: 'Novice Freelancer',
-                  stats: {
-                    videosCreated: m.stats?.videosPublished || 0,
-                    contestsSubmitted: m.stats?.contestsSubmitted || 0,
-                    contestsWon: m.stats?.contestsWon || 0,
-                    incomeEarned: m.stats?.incomeEarned || 0,
-                    deepWorkHours: m.stats?.deepWorkHours || 0,
-                    skillsLearned: m.stats?.skillsLearned || [],
-                    ideas: m.stats?.ideas || []
-                  },
-                  weeklyObjectives: [
-                    { id: 'creator_w_contest', text: 'Submit 2 Freelancer Contest Entries', current: 0, target: 2, completed: false, unit: 'Entries' },
-                    { id: 'creator_w_video', text: 'Complete 1 YouTube Video Cycle', current: 0, target: 1, completed: false, unit: 'Video' }
-                  ],
-                  monthlyObjectives: [
-                    { id: 'creator_m_contests', text: 'Submit 8 Freelancer Contests', current: 0, target: 8, completed: false, unit: 'Contests' },
-                    { id: 'creator_m_videos', text: 'Publish 4 YouTube videos', current: 0, target: 4, completed: false, unit: 'Videos' },
-                    { id: 'creator_m_skills', text: 'Learn 4 new professional skills', current: 0, target: 4, completed: false, unit: 'Skills' }
-                  ],
-                  bossBattle: {
-                    name: 'The Freelance & Algorithm Apex',
-                    hp: 3,
-                    maxHp: 3,
-                    completed: false,
-                    rewardCoins: 1000,
-                    rewardXp: 2000,
-                    rewardTitle: 'Apex Creator-Entrepreneur',
-                    tasks: [
-                      { id: 'creator_b_contest', text: 'Submit 2 Contest Entries and Publish 1 Video', current: 0, target: 1, completed: false, unit: 'Milestone' }
-                    ]
-                  }
-                };
-              }
-              return m;
-            });
-          }
-          if (!parsed.lifeCalendarSettings) {
-            parsed.lifeCalendarSettings = {
-              expectedLifespanYears: 60,
-              birthDate: '2007-04-17',
-              themeColor: 'cyan',
-              showStats: true,
-              showMotivations: true,
-              customMilestones: []
-            };
-          }
-          if (!parsed.lifeReflections) {
-            parsed.lifeReflections = {};
-          }
-          if (!parsed.lifeHistoryArchive) {
-            parsed.lifeHistoryArchive = {};
-          }
-          if (!parsed.systemFragments || parsed.systemFragments.length === 0) {
-            parsed.systemFragments = INITIAL_SYSTEM_FRAGMENTS;
-          }
-          if (parsed.founderClaimed === undefined) {
-            parsed.founderClaimed = false;
-          }
-          if (parsed.character) {
-            if (!parsed.character.equippedFrame) {
-              parsed.character.equippedFrame = 'frame_default';
-            }
-            if (!parsed.character.unlockedFrames || parsed.character.unlockedFrames.length === 0) {
-              parsed.character.unlockedFrames = ['frame_default'];
-            }
-            if (!parsed.character.unlockedThemes || parsed.character.unlockedThemes.length === 0) {
-              parsed.character.unlockedThemes = ['dark-cyber', 'neon-blue', 'monarch-purple'];
-            }
-          }
-          if (parsed.inventory && !parsed.inventory.some((i: any) => i.id === 'crate_common')) {
-            parsed.inventory.push({
-              id: 'crate_common',
-              name: 'Operative Supply Crate',
-              type: 'crate_common',
-              description: 'Standard tactical drop containing essential coins, recovery supplies, and operative gear.',
-              quantity: 1,
-              rarity: 'common',
-              icon: 'Box'
-            });
-          }
-          // Retroactively evaluate any system fragments unlocked by existing progress
-          const { updatedFragments } = evaluateSystemFragments(parsed);
-          parsed.systemFragments = updatedFragments;
-
-          // Initialize and evaluate Legacy Tree progress
-          if (!parsed.legacyTree) {
-            parsed.legacyTree = INITIAL_LEGACY_TREE;
-          }
-          const { updatedTree: evaluatedTree } = evaluateLegacyTree(parsed);
-          parsed.legacyTree = evaluatedTree;
-
-          return parsed;
+          return normalizeHydratedAppState(parsed);
         }
       } catch (err) {
         console.error('State parse failed, falling back', err);
@@ -199,23 +386,26 @@ export default function App() {
     return getInitialState();
   });
 
-  // Navigation states
   const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [journeyInitialTab, setJourneyInitialTab] = useState<JourneyDimensionTab>('built');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [pinEntry, setPinEntry] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
-  
-  // Custom HUD Overlays
+
   const [levelUpAlert, setLevelUpAlert] = useState<{ active: boolean; oldLevel: number; newLevel: number } | null>(null);
   const [streakBrokenAlert, setStreakBrokenAlert] = useState<boolean>(false);
 
-  // System Unlock Transition & Welcome Overlay States
   const [isUnlocking, setIsUnlocking] = useState<boolean>(false);
   const [showWelcome, setShowWelcome] = useState<boolean>(false);
   const [isFirstDayOrUnlock, setIsFirstDayOrUnlock] = useState<boolean>(false);
   const [isEditIdentityOpen, setIsEditIdentityOpen] = useState<boolean>(false);
 
-  // Check if returning user should see brief session greeting (does not replay animation)
+  // Sync Web Audio configuration whenever audio settings change
+  useEffect(() => {
+    syncSoundSettings(state.settings.soundSettings, state.settings.soundEnabled);
+  }, [state.settings.soundSettings, state.settings.soundEnabled]);
+
   useEffect(() => {
     if (state.character && !isUnlocking) {
       const hasGreetedSession = sessionStorage.getItem('arise_session_greeted');
@@ -227,12 +417,109 @@ export default function App() {
     }
   }, [state.character, isUnlocking]);
 
-  // Sync state changes to local storage
   useEffect(() => {
-    localStorage.setItem('solo-leveling-state', JSON.stringify(state));
+    try {
+      localStorage.setItem('solo-leveling-state', JSON.stringify(state));
+    } catch (err) {
+      console.warn('[App] LocalStorage write quota reached; state safely buffered.', err);
+    }
   }, [state]);
 
-  // Check PIN Lock authentication state on load
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const prevAuthUidRef = useRef<string | null>(localStorage.getItem('arise_last_auth_uid'));
+  const stateRef = useRef<AppState>(state);
+  stateRef.current = state;
+  const unlockInFlightRef = useRef<boolean>(false);
+  const frameActionInFlightRef = useRef<boolean>(false);
+  const crateActionInFlightRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+
+      if (!user) {
+        // Signed out: clear prior user's local session so another user cannot access their unlocked presets or balances
+        if (prevAuthUidRef.current !== null) {
+          prevAuthUidRef.current = null;
+          localStorage.removeItem('solo-leveling-state');
+          localStorage.removeItem('arise_theme');
+          localStorage.removeItem('arise_last_cloud_sync');
+          localStorage.removeItem('arise_last_auth_uid');
+          sessionStorage.removeItem('arise_session_greeted');
+          setState(getInitialState());
+          setActiveTab('dashboard');
+        }
+        return;
+      }
+
+      const previousUid = prevAuthUidRef.current;
+      const isDifferentUser = Boolean(previousUid && previousUid !== user.uid);
+      prevAuthUidRef.current = user.uid;
+      localStorage.setItem('arise_last_auth_uid', user.uid);
+
+      try {
+        const cloudData = await fetchStateFromCloud(user);
+        if (cloudData?.gameState?.character) {
+          if (isDifferentUser || !stateRef.current.character) {
+            handleImportState(cloudData.gameState);
+            localStorage.setItem('arise_last_cloud_sync', cloudData.lastSyncedAt);
+          } else {
+            const localSync = localStorage.getItem('arise_last_cloud_sync') || '';
+            if (cloudData.lastSyncedAt && (!localSync || cloudData.lastSyncedAt > localSync)) {
+              handleImportState(cloudData.gameState);
+              localStorage.setItem('arise_last_cloud_sync', cloudData.lastSyncedAt);
+            }
+          }
+        } else if (isDifferentUser) {
+          // Different account has no cloud profile yet: isolate cleanly
+          localStorage.removeItem('solo-leveling-state');
+          localStorage.removeItem('arise_theme');
+          localStorage.removeItem('arise_last_cloud_sync');
+          setState(getInitialState());
+          setActiveTab('dashboard');
+        } else if (stateRef.current.character) {
+          // Signed-in user with local profile but no Firestore doc yet: initialize cloud doc immediately
+          const savedAt = await saveStateToCloud(user, stateRef.current);
+          localStorage.setItem('arise_last_cloud_sync', savedAt);
+        }
+      } catch (err) {
+        console.warn('[App] Auth cloud hydration check:', err);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseUser || !state.character) return;
+    const timer = setTimeout(() => {
+      saveStateToCloud(firebaseUser, state)
+        .then((savedAt) => {
+          localStorage.setItem('arise_last_cloud_sync', savedAt);
+        })
+        .catch(err => {
+          console.warn('[App] Background cloud auto-sync:', err);
+        });
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [state, firebaseUser]);
+
+  useEffect(() => {
+    async function hydratePersistentAvatar() {
+      try {
+        const storedAvatar = await getAvatarFromStorage();
+        if (storedAvatar && state.character && (!state.character.avatar || state.character.avatar === DEFAULT_ARISE_AVATAR)) {
+          setState(prev => prev.character ? {
+            ...prev,
+            character: { ...prev.character, avatar: storedAvatar }
+          } : prev);
+        }
+      } catch (err) {
+        console.warn('[App] Failed to hydrate persistent avatar:', err);
+      }
+    }
+    hydratePersistentAvatar();
+  }, []);
+
   useEffect(() => {
     if (state.settings.pinLock) {
       setIsAuthenticated(false);
@@ -241,18 +528,26 @@ export default function App() {
     }
   }, [state.settings.pinLock]);
 
-  // Check-in on mount and perform daily roll
+  const hasCharacter = Boolean(state.character);
   useEffect(() => {
-    if (state.character && isAuthenticated) {
-      const res = checkInDaily(state);
-      if (res.streakBroken) {
-        setStreakBrokenAlert(true);
-      }
-      setState(res.newState);
+    if (hasCharacter && isAuthenticated) {
+      setState(prev => {
+        if (!prev.character) return prev;
+        const today = getTodayDateString();
+        const alreadyCheckedToday = prev.streak?.lastActiveDate === today;
+        const hasTodayQuests = (prev.quests || []).some(q => q.date === today);
+        if (alreadyCheckedToday && hasTodayQuests) {
+          return prev;
+        }
+        const res = checkInDaily(prev);
+        if (res.streakBroken) {
+          setStreakBrokenAlert(true);
+        }
+        return res.newState;
+      });
     }
-  }, [isAuthenticated, state.character]);
+  }, [isAuthenticated, hasCharacter]);
 
-  // Synchronize and evaluate Legacy Tree growth whenever relevant progress updates
   useEffect(() => {
     if (!state.character) return;
     const { updatedTree } = evaluateLegacyTree(state);
@@ -275,10 +570,12 @@ export default function App() {
     state.businessLogs?.length,
     state.character?.level,
     state.streak?.currentStreak,
-    state.quests
+    state.quests,
+    state.personalJourney?.memories?.length,
+    state.personalJourney?.customAccomplishments?.length,
+    state.personalJourney?.identity?.longTermAmbitions
   ]);
 
-  // Automatic progress: Check every 30 seconds for date roll (midnight transition)
   useEffect(() => {
     if (!state.character || !isAuthenticated) return;
 
@@ -294,12 +591,20 @@ export default function App() {
         }
         return current;
       });
-    }, 30000); // Check every 30 seconds
+    }, 30000);
 
     return () => clearInterval(interval);
   }, [isAuthenticated, state.character]);
 
-  // PIN code keypress handling
+  const checkAndTriggerLevelUp = (prevState: AppState, nextState: AppState) => {
+    const oldLevel = prevState.character?.level || 1;
+    const newLevel = nextState.character?.level || 1;
+    if (newLevel > oldLevel) {
+      setLevelUpAlert({ active: true, oldLevel, newLevel });
+      playSound('levelUp', prevState.settings.soundEnabled);
+    }
+  };
+
   const handlePinDigit = (num: string) => {
     playSound('click', state.settings.soundEnabled);
     if (pinEntry.length < 4) {
@@ -309,11 +614,10 @@ export default function App() {
 
       if (nextPin === state.settings.pinLock) {
         setIsAuthenticated(true);
-        playSound('levelUp', state.settings.soundEnabled);
+        playSound('dailyLogin', state.settings.soundEnabled);
       } else if (nextPin.length === 4) {
-        // Incorrect PIN
         setTimeout(() => {
-          setPinError('INVALID SECURE HUNTER SIGNATURE');
+          setPinError('Invalid 4-digit passcode');
           setPinEntry('');
           playSound('failure', state.settings.soundEnabled);
         }, 300);
@@ -326,8 +630,17 @@ export default function App() {
     playSound('click', state.settings.soundEnabled);
   };
 
-  // Update System Identity avatar (custom photo or default)
-  const handleUpdateAvatar = (newAvatar: string) => {
+  const handleUpdateAvatar = async (newAvatar: string) => {
+    try {
+      if (newAvatar && newAvatar !== DEFAULT_ARISE_AVATAR) {
+        await saveAvatarToStorage(newAvatar);
+      } else {
+        await removeAvatarFromStorage();
+      }
+    } catch (storageErr) {
+      console.warn('[App] avatarStorage save failed:', storageErr);
+    }
+
     setState(prev => {
       if (!prev.character) return prev;
       return {
@@ -340,7 +653,6 @@ export default function App() {
     });
   };
 
-  // State Updates Wrapper
   const handleSystemInitialize = (
     {
       name,
@@ -360,8 +672,13 @@ export default function App() {
     isNewUnlock: boolean = true
   ) => {
     const today = getTodayDateString();
-    
-    // Create initial character with the user's verified identity, avatar, and goals
+
+    if (avatar && avatar !== DEFAULT_ARISE_AVATAR) {
+      saveAvatarToStorage(avatar).catch(err => {
+        console.warn('[App] Failed to save initial avatar to storage:', err);
+      });
+    }
+
     const initialCharacter: Character = {
       name,
       avatar: avatar || DEFAULT_ARISE_AVATAR,
@@ -436,16 +753,24 @@ export default function App() {
         founderClaimed: prev.founderClaimed || false
       };
 
-      // Generate daily quests passing nextState so goal quests are included & prioritized!
       nextState.quests = generateDailyQuests(nextState, today);
-
       return nextState;
     });
   };
 
   const handleToggleQuest = (questId: string) => {
+    const today = getTodayDateString();
     const res = toggleQuestCompletion(state, questId);
     setState(res.newState);
+    checkAndTriggerLevelUp(state, res.newState);
+
+    const todayBefore = state.quests.filter(q => q.date === today);
+    const todayAfter = res.newState.quests.filter(q => q.date === today);
+    const wasAllComplete = todayBefore.length > 0 && todayBefore.every(q => q.completed);
+    const isNowAllComplete = todayAfter.length > 0 && todayAfter.every(q => q.completed);
+    if (!wasAllComplete && isNowAllComplete) {
+      playSound('allDailyComplete', state.settings.soundEnabled);
+    }
   };
 
   const handleAddQuest = (
@@ -519,15 +844,138 @@ export default function App() {
     const res = consumeItem(state, itemId);
     if (res.success) {
       setState(res.newState);
+      playSound('xpEarned', state.settings.soundEnabled);
     }
   };
 
-  const handleOpenChest = (chestId: string) => {
-    const res = openChest(state, chestId);
-    if (res.success) {
-      setState(res.newState);
+  const handleOpenChest = async (
+    chestId: SupplyCrateId
+  ): Promise<{ success: boolean; loot: CrateOpenLoot | null; error?: string }> => {
+    const current = stateRef.current;
+    if (!current.character) {
+      return { success: false, loot: null, error: 'Operative profile not initialized.' };
     }
-    return res;
+
+    if (crateActionInFlightRef.current) {
+      return { success: false, loot: null, error: 'Another supply cache action is already in progress.' };
+    }
+    crateActionInFlightRef.current = true;
+
+    try {
+      if (firebaseUser) {
+        let txRes = await openSupplyCrateWithTransaction(firebaseUser, chestId);
+        if (!txRes.success && txRes.error?.includes('Cloud profile not synchronized')) {
+          await saveStateToCloud(firebaseUser, current);
+          txRes = await openSupplyCrateWithTransaction(firebaseUser, chestId);
+        }
+
+        if (!txRes.success || !txRes.loot || !txRes.newState) {
+          playSound('failure', current.settings.soundEnabled);
+          return {
+            success: false,
+            loot: null,
+            error: txRes.error || 'You do not own an available supply cache of this tier.'
+          };
+        }
+
+        setState(txRes.newState);
+        checkAndTriggerLevelUp(current, txRes.newState);
+        localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+        return { success: true, loot: txRes.loot };
+      }
+
+      const res = openChest(current, chestId);
+      if (!res.success || !res.loot) {
+        playSound('failure', current.settings.soundEnabled);
+        return {
+          success: false,
+          loot: null,
+          error: res.error || 'You do not own an available supply cache of this tier.'
+        };
+      }
+
+      setState(res.newState);
+      checkAndTriggerLevelUp(current, res.newState);
+      return { success: true, loot: res.loot };
+    } catch (err: any) {
+      console.error('[App] Supply cache open failed:', err);
+      playSound('failure', current.settings.soundEnabled);
+      return {
+        success: false,
+        loot: null,
+        error: err?.message || 'Failed to open supply cache.'
+      };
+    } finally {
+      crateActionInFlightRef.current = false;
+    }
+  };
+
+  const handleClaimEarnedCrate = async (
+    claimKey: string
+  ): Promise<{ success: boolean; crateId?: SupplyCrateId; alreadyClaimed?: boolean; error?: string }> => {
+    const current = stateRef.current;
+    if (!current.character) {
+      return { success: false, error: 'Operative profile not initialized.' };
+    }
+
+    if (crateActionInFlightRef.current) {
+      return { success: false, error: 'Another supply cache action is already in progress.' };
+    }
+    crateActionInFlightRef.current = true;
+
+    try {
+      const todayKey = getLocalDateKey();
+      const localCheck = claimEarnedCrateInState(current, claimKey, todayKey);
+      if (!localCheck.success) {
+        playSound('failure', current.settings.soundEnabled);
+        return {
+          success: false,
+          alreadyClaimed: localCheck.alreadyClaimed,
+          error: localCheck.error || 'Milestone requirement not verified.'
+        };
+      }
+
+      if (firebaseUser) {
+        let txRes = await claimEarnedCrateWithTransaction(firebaseUser, claimKey, todayKey);
+        if (!txRes.success && txRes.error?.includes('Cloud profile not synchronized')) {
+          await saveStateToCloud(firebaseUser, current);
+          txRes = await claimEarnedCrateWithTransaction(firebaseUser, claimKey, todayKey);
+        }
+
+        if (!txRes.success) {
+          playSound('failure', current.settings.soundEnabled);
+          return {
+            success: false,
+            alreadyClaimed: txRes.alreadyClaimed,
+            error: txRes.error || 'Could not claim earned supply cache.'
+          };
+        }
+
+        setState((prev) => ({
+          ...prev,
+          inventory: txRes.inventory || prev.inventory,
+          crateClaims: txRes.crateClaims || prev.crateClaims
+        }));
+        localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+        return {
+          success: true,
+          crateId: txRes.crateId,
+          alreadyClaimed: txRes.alreadyClaimed
+        };
+      }
+
+      setState(localCheck.newState);
+      return { success: true, crateId: localCheck.crateId };
+    } catch (err: any) {
+      console.error('[App] Supply cache milestone claim failed:', err);
+      playSound('failure', current.settings.soundEnabled);
+      return {
+        success: false,
+        error: err?.message || 'Could not verify and claim supply cache.'
+      };
+    } finally {
+      crateActionInFlightRef.current = false;
+    }
   };
 
   const handleEquipTitle = (title: string) => {
@@ -543,123 +991,544 @@ export default function App() {
     });
   };
 
-  const handleUnlockTheme = (theme: ThemeMode, cost: number) => {
-    setState(prev => {
-      if (!prev.character) return prev;
-      if (prev.character.coins < cost) return prev;
+  const handleUnlockTheme = async (
+    theme: ThemeMode
+  ): Promise<{ success: boolean; error?: string; alreadyUnlocked?: boolean }> => {
+    if (unlockInFlightRef.current) {
+      return { success: false, error: 'Unlock already in progress.' };
+    }
 
-      const currentThemes = prev.character.unlockedThemes || ['dark-cyber', 'neon-blue', 'monarch-purple'];
-      if (currentThemes.includes(theme)) return prev;
+    const catalogItem = getThemeCatalogItem(theme);
+    if (!catalogItem) {
+      return { success: false, error: 'Preset not found.' };
+    }
 
-      const updatedThemes = [...currentThemes, theme];
-      const nextChar = {
-        ...prev.character,
-        coins: prev.character.coins - cost,
-        unlockedThemes: updatedThemes
-      };
-
-      playSound('levelUp', prev.settings.soundEnabled);
-
+    if (catalogItem.id === 'origin-protocol' || catalogItem.category === 'Mythic') {
       return {
-        ...prev,
-        character: nextChar,
-        settings: {
-          ...prev.settings,
-          themeMode: theme
+        success: false,
+        error: 'Origin Sovereign requires 100 System Fragments and cannot be unlocked with coins.'
+      };
+    }
+
+    const currentChar = stateRef.current.character;
+    if (!currentChar) {
+      return { success: false, error: 'Initialize an operator profile first.' };
+    }
+
+    const currentUnlocked = Array.from(
+      new Set([...STANDARD_FREE_THEMES, ...(currentChar.unlockedThemes || [])])
+    );
+    if (currentUnlocked.includes(theme)) {
+      return { success: true, alreadyUnlocked: true };
+    }
+
+    unlockInFlightRef.current = true;
+    try {
+      if (firebaseUser) {
+        // Ensure latest earned balance is synced if the user has never created their cloud doc yet
+        const result = await unlockThemeWithTransaction(firebaseUser, theme);
+        if (!result.success) {
+          if (typeof result.coins === 'number' && result.error?.startsWith('Insufficient Coins')) {
+            setState(prev =>
+              prev.character
+                ? { ...prev, character: { ...prev.character, coins: result.coins } }
+                : prev
+            );
+          }
+          playSound('failure', stateRef.current.settings.soundEnabled);
+          return { success: false, error: result.error || 'Could not complete unlock.' };
         }
-      };
-    });
-  };
 
-  const handleEquipFrame = (frameId: string) => {
-    setState(prev => {
-      if (!prev.character) return prev;
-      playSound('buttonClick', prev.settings.soundEnabled);
-      return {
-        ...prev,
-        character: {
-          ...prev.character,
-          equippedFrame: frameId
+        setState(prev => {
+          if (!prev.character) return prev;
+          return {
+            ...prev,
+            character: {
+              ...prev.character,
+              coins: result.coins,
+              unlockedThemes: result.unlockedThemes
+            }
+          };
+        });
+
+        if (!result.alreadyUnlocked) {
+          playSound('achievement', stateRef.current.settings.soundEnabled);
         }
+        return { success: true, alreadyUnlocked: result.alreadyUnlocked };
+      }
+
+      // Guest Mode atomic functional update using canonical catalog price (never trusting client cost)
+      let outcome: { success: boolean; error?: string; alreadyUnlocked?: boolean } = {
+        success: false,
+        error: 'Unable to unlock preset.'
       };
-    });
+
+      setState(prev => {
+        if (!prev.character) {
+          outcome = { success: false, error: 'No operator profile found.' };
+          return prev;
+        }
+        const existingThemes = Array.from(
+          new Set([...STANDARD_FREE_THEMES, ...(prev.character.unlockedThemes || [])])
+        );
+        if (existingThemes.includes(theme)) {
+          outcome = { success: true, alreadyUnlocked: true };
+          return prev;
+        }
+        if (prev.character.coins < catalogItem.price) {
+          const shortfall = catalogItem.price - prev.character.coins;
+          outcome = {
+            success: false,
+            error: `Insufficient Coins: ${shortfall.toLocaleString()} more Coins required to unlock ${catalogItem.name}.`
+          };
+          return prev;
+        }
+
+        const nextCoins = Math.max(0, prev.character.coins - catalogItem.price);
+        const nextThemes = [...existingThemes, theme];
+        outcome = { success: true, alreadyUnlocked: false };
+        playSound('achievement', prev.settings.soundEnabled);
+
+        return {
+          ...prev,
+          character: {
+            ...prev.character,
+            coins: nextCoins,
+            unlockedThemes: nextThemes
+          }
+        };
+      });
+
+      if (!outcome.success) {
+        playSound('failure', stateRef.current.settings.soundEnabled);
+      }
+      return outcome;
+    } finally {
+      unlockInFlightRef.current = false;
+    }
   };
 
-  const handleUnlockFrameWithCoins = (frameId: string, cost: number) => {
-    setState(prev => {
-      if (!prev.character) return prev;
-      if (prev.character.coins < cost) return prev;
+  const handleActivateTheme = async (
+    theme: ThemeMode
+  ): Promise<{ success: boolean; error?: string }> => {
+    const current = stateRef.current;
+    const discoveredCount = (current.systemFragments || []).filter(
+      f => f.discoveryDate !== null
+    ).length;
+    const unlockedList = current.character?.unlockedThemes || STANDARD_FREE_THEMES;
 
-      const currentFrames = prev.character.unlockedFrames || ['frame_default'];
-      if (currentFrames.includes(frameId)) return prev;
+    if (!isThemeUnlocked(theme, unlockedList, discoveredCount)) {
+      playSound('failure', current.settings.soundEnabled);
+      return { success: false, error: 'This preset must be unlocked before activating.' };
+    }
 
-      const updatedFrames = [...currentFrames, frameId];
-      const nextChar = {
-        ...prev.character,
-        coins: prev.character.coins - cost,
-        unlockedFrames: updatedFrames,
-        equippedFrame: frameId
-      };
+    localStorage.setItem('arise_theme', theme);
+    setState(prev => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        themeMode: theme
+      }
+    }));
 
-      playSound('reward', prev.settings.soundEnabled);
+    if (firebaseUser) {
+      try {
+        await saveThemeSelectionToCloud(firebaseUser, theme);
+        localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+      } catch (err) {
+        console.warn('[App] Immediate theme cloud persistence failed:', err);
+      }
+    }
 
+    return { success: true };
+  };
+
+  const handleEquipFrame = async (
+    frameId: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const current = stateRef.current;
+    if (!current.character) {
+      return { success: false, error: 'Operative profile not initialized.' };
+    }
+
+    const catalogItem = getFrameCatalogItem(frameId);
+    if (!catalogItem) {
+      return { success: false, error: 'Selected identity frame does not exist.' };
+    }
+
+    const ctx = extractFrameEligibilityContext(current);
+    const { normalizedUnlocked } = resolveAuthorizedFrames(current.character.unlockedFrames, ctx);
+
+    if (!isFrameOwned(frameId, normalizedUnlocked)) {
+      playSound('failure', current.settings.soundEnabled);
+      return { success: false, error: `${catalogItem.name} must be unlocked before equipping.` };
+    }
+
+    if (frameActionInFlightRef.current) {
+      return { success: false, error: 'Another frame update is already in progress.' };
+    }
+    frameActionInFlightRef.current = true;
+
+    try {
+      const previousFrame = current.character.equippedFrame || DEFAULT_FRAME_ID;
+
+      // Optimistic local state update for zero-latency cross-app rendering
+      setState(prev => {
+        if (!prev.character) return prev;
+        return {
+          ...prev,
+          character: {
+            ...prev.character,
+            unlockedFrames: normalizedUnlocked,
+            equippedFrame: frameId
+          }
+        };
+      });
+
+      if (firebaseUser) {
+        const res = await saveEquippedFrameToCloud(firebaseUser, frameId);
+        if (!res.success) {
+          // Roll back if server rejected ownership
+          setState(prev => {
+            if (!prev.character) return prev;
+            return {
+              ...prev,
+              character: {
+                ...prev.character,
+                equippedFrame: previousFrame
+              }
+            };
+          });
+          playSound('failure', current.settings.soundEnabled);
+          return { success: false, error: res.error || 'Could not persist equipped frame.' };
+        }
+        localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+        // Sync to active Guild member record so teammates see the updated frame
+        void syncUserGuildMemberFrame(firebaseUser.uid, frameId, current.character.avatar);
+      }
+
+      playSound('click', current.settings.soundEnabled);
+      return { success: true };
+    } catch (err: any) {
+      console.error('[App] Equip frame failed:', err);
+      return { success: false, error: err?.message || 'Failed to save equipped identity frame.' };
+    } finally {
+      frameActionInFlightRef.current = false;
+    }
+  };
+
+  const handleUnlockFrameWithCoins = async (
+    frameId: string,
+    _clientCost?: number
+  ): Promise<{ success: boolean; error?: string; alreadyUnlocked?: boolean }> => {
+    const current = stateRef.current;
+    if (!current.character) {
+      return { success: false, error: 'Operative profile not initialized.' };
+    }
+
+    const catalogItem = getFrameCatalogItem(frameId);
+    if (!catalogItem) {
+      return { success: false, error: 'Identity frame not found in catalog.' };
+    }
+
+    if (!isFrameCoinPurchasable(catalogItem) || typeof catalogItem.coinCost !== 'number') {
+      playSound('failure', current.settings.soundEnabled);
       return {
-        ...prev,
-        character: nextChar
+        success: false,
+        error: `${catalogItem.name} cannot be purchased with coins (${catalogItem.unlockRequirement}).`
       };
-    });
+    }
+
+    if (frameActionInFlightRef.current) {
+      return { success: false, error: 'A transaction is already in progress. Please wait.' };
+    }
+    frameActionInFlightRef.current = true;
+
+    try {
+      const canonicalCost = catalogItem.coinCost;
+      const ctx = extractFrameEligibilityContext(current);
+      const { normalizedUnlocked } = resolveAuthorizedFrames(current.character.unlockedFrames, ctx);
+
+      if (isFrameOwned(frameId, normalizedUnlocked)) {
+        return { success: true, alreadyUnlocked: true };
+      }
+
+      if (current.character.coins < canonicalCost) {
+        const shortfall = canonicalCost - current.character.coins;
+        playSound('failure', current.settings.soundEnabled);
+        return {
+          success: false,
+          error: `Insufficient Coins: ${shortfall.toLocaleString()} more Coins required to unlock ${catalogItem.name}.`
+        };
+      }
+
+      // Signed-in mode: server-authoritative atomic Firestore transaction
+      if (firebaseUser) {
+        let txResult = await unlockFrameWithTransaction(firebaseUser, frameId, true);
+
+        // If cloud profile hasn't been created yet, sync once and retry atomically
+        if (
+          !txResult.success &&
+          txResult.error?.includes('Cloud profile not synchronized')
+        ) {
+          await saveStateToCloud(firebaseUser, current);
+          txResult = await unlockFrameWithTransaction(firebaseUser, frameId, true);
+        }
+
+        if (!txResult.success) {
+          playSound('failure', current.settings.soundEnabled);
+          return { success: false, error: txResult.error || 'Purchase transaction failed.' };
+        }
+
+        setState(prev => {
+          if (!prev.character) return prev;
+          return {
+            ...prev,
+            character: {
+              ...prev.character,
+              coins: txResult.coins,
+              unlockedFrames: txResult.unlockedFrames,
+              equippedFrame: txResult.equippedFrame || frameId
+            }
+          };
+        });
+        localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+        void syncUserGuildMemberFrame(
+          firebaseUser.uid,
+          txResult.equippedFrame || frameId,
+          current.character.avatar
+        );
+        playSound('achievement', current.settings.soundEnabled);
+        return { success: true, alreadyUnlocked: txResult.alreadyUnlocked };
+      }
+
+      // Guest mode: single atomic functional state update with strict balance & duplicate guards
+      let localSuccess = false;
+      let localAlreadyOwned = false;
+      let localError: string | undefined;
+
+      setState(prev => {
+        if (!prev.character) {
+          localError = 'Operative profile not initialized.';
+          return prev;
+        }
+        const prevCtx = extractFrameEligibilityContext(prev);
+        const { normalizedUnlocked: prevOwned } = resolveAuthorizedFrames(
+          prev.character.unlockedFrames,
+          prevCtx
+        );
+
+        if (isFrameOwned(frameId, prevOwned)) {
+          localSuccess = true;
+          localAlreadyOwned = true;
+          return prev;
+        }
+
+        if (prev.character.coins < canonicalCost) {
+          const shortfall = canonicalCost - prev.character.coins;
+          localError = `Insufficient Coins: ${shortfall.toLocaleString()} more Coins required to unlock ${catalogItem.name}.`;
+          return prev;
+        }
+
+        localSuccess = true;
+        return {
+          ...prev,
+          character: {
+            ...prev.character,
+            coins: prev.character.coins - canonicalCost,
+            unlockedFrames: Array.from(new Set([...prevOwned, frameId])),
+            equippedFrame: frameId
+          }
+        };
+      });
+
+      if (!localSuccess) {
+        playSound('failure', current.settings.soundEnabled);
+        return { success: false, error: localError || 'Unable to complete purchase.' };
+      }
+
+      playSound('achievement', current.settings.soundEnabled);
+      return { success: true, alreadyUnlocked: localAlreadyOwned };
+    } catch (err: any) {
+      console.error('[App] Frame unlock transaction failed:', err);
+      playSound('failure', current.settings.soundEnabled);
+      return { success: false, error: err?.message || 'Transaction failed. No coins were deducted.' };
+    } finally {
+      frameActionInFlightRef.current = false;
+    }
   };
 
-  const handleClaimFounder = () => {
-    setState(prev => {
-      if (!prev.character || prev.founderClaimed) return prev;
+  const handleClaimProgressionFrame = async (
+    frameId: string
+  ): Promise<{ success: boolean; error?: string; alreadyUnlocked?: boolean }> => {
+    const current = stateRef.current;
+    if (!current.character) {
+      return { success: false, error: 'Operative profile not initialized.' };
+    }
+
+    const catalogItem = getFrameCatalogItem(frameId);
+    if (!catalogItem) {
+      return { success: false, error: 'Identity frame not found in catalog.' };
+    }
+
+    if (frameActionInFlightRef.current) {
+      return { success: false, error: 'Another frame update is already in progress.' };
+    }
+    frameActionInFlightRef.current = true;
+
+    try {
+      const ctx = extractFrameEligibilityContext(current);
+      const evalRes = evaluateFrameProgression(catalogItem, ctx);
+
+      if (!evalRes.eligible) {
+        playSound('failure', current.settings.soundEnabled);
+        return {
+          success: false,
+          error: evalRes.requirementError || `Unlock requirement not met: ${catalogItem.unlockRequirement}`
+        };
+      }
+
+      if (firebaseUser) {
+        let txRes = await claimProgressionFrameWithTransaction(firebaseUser, frameId);
+        if (!txRes.success && txRes.error?.includes('Cloud profile not synchronized')) {
+          await saveStateToCloud(firebaseUser, current);
+          txRes = await claimProgressionFrameWithTransaction(firebaseUser, frameId);
+        }
+        if (!txRes.success) {
+          playSound('failure', current.settings.soundEnabled);
+          return { success: false, error: txRes.error || 'Could not claim identity frame.' };
+        }
+
+        setState(prev => {
+          if (!prev.character) return prev;
+          return {
+            ...prev,
+            character: {
+              ...prev.character,
+              unlockedFrames: txRes.unlockedFrames
+            }
+          };
+        });
+        localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+        playSound('achievement', current.settings.soundEnabled);
+        return { success: true, alreadyUnlocked: txRes.alreadyUnlocked };
+      }
+
+      setState(prev => {
+        if (!prev.character) return prev;
+        const prevOwned = Array.from(
+          new Set([DEFAULT_FRAME_ID, ...(prev.character.unlockedFrames || []), frameId])
+        );
+        return {
+          ...prev,
+          character: {
+            ...prev.character,
+            unlockedFrames: prevOwned
+          }
+        };
+      });
+      playSound('achievement', current.settings.soundEnabled);
+      return { success: true };
+    } catch (err: any) {
+      console.error('[App] Progression frame claim failed:', err);
+      return { success: false, error: err?.message || 'Could not claim identity frame.' };
+    } finally {
+      frameActionInFlightRef.current = false;
+    }
+  };
+
+  const handleClaimFounder = async (): Promise<{ success: boolean; error?: string }> => {
+    const current = stateRef.current;
+    if (!current.character) {
+      return { success: false, error: 'Operative profile not initialized.' };
+    }
+    if (current.founderClaimed) {
+      return { success: true };
+    }
+
+    if (!firebaseUser) {
+      playSound('failure', current.settings.soundEnabled);
+      return {
+        success: false,
+        error: 'Founder Vanguard 001 is restricted to verified ARISE Cloud accounts. Sign in with Google first.'
+      };
+    }
+
+    if (frameActionInFlightRef.current) {
+      return { success: false, error: 'Verification already in progress.' };
+    }
+    frameActionInFlightRef.current = true;
+
+    try {
+      let txRes = await claimFounderAllocationWithTransaction(firebaseUser);
+      if (!txRes.success && txRes.error?.includes('Cloud profile not synchronized')) {
+        await saveStateToCloud(firebaseUser, current);
+        txRes = await claimFounderAllocationWithTransaction(firebaseUser);
+      }
+
+      if (!txRes.success) {
+        playSound('failure', current.settings.soundEnabled);
+        return { success: false, error: txRes.error || 'Unable to verify Founder Collection eligibility.' };
+      }
 
       const today = getTodayDateString();
-      const currentFrames = prev.character.unlockedFrames || ['frame_default'];
-      const updatedFrames = currentFrames.includes('frame_founder')
-        ? currentFrames
-        : [...currentFrames, 'frame_founder'];
+      setState(prev => {
+        if (!prev.character) return prev;
+        const currentTitles = Array.from(new Set([...prev.character.titles, 'System Founder']));
+        const fragments = (prev.systemFragments || INITIAL_SYSTEM_FRAGMENTS).map(f =>
+          f.number === 1 && !f.discoveryDate ? { ...f, discoveryDate: today } : f
+        );
 
-      const currentTitles = [...prev.character.titles];
-      if (!currentTitles.includes('System Founder')) {
-        currentTitles.push('System Founder');
-      }
+        return {
+          ...prev,
+          founderClaimed: true,
+          systemFragments: fragments,
+          character: {
+            ...prev.character,
+            unlockedFrames: txRes.unlockedFrames,
+            equippedFrame: txRes.equippedFrame || 'frame_founder',
+            titles: currentTitles,
+            activeTitle: 'System Founder'
+          }
+        };
+      });
 
-      // Unlock Fragment #001 Genesis Seed
-      const fragments = prev.systemFragments ? [...prev.systemFragments] : [...INITIAL_SYSTEM_FRAGMENTS];
-      const frag001 = fragments.find(f => f.number === 1);
-      if (frag001) {
-        frag001.discoveryDate = today;
-      }
-
-      const nextChar = {
-        ...prev.character,
-        unlockedFrames: updatedFrames,
-        equippedFrame: 'frame_founder',
-        titles: currentTitles,
-        activeTitle: 'System Founder'
-      };
-
-      playSound('achievement', prev.settings.soundEnabled);
-
-      return {
-        ...prev,
-        character: nextChar,
-        systemFragments: fragments,
-        founderClaimed: true
-      };
-    });
+      localStorage.setItem('arise_last_cloud_sync', new Date().toISOString());
+      void syncUserGuildMemberFrame(
+        firebaseUser.uid,
+        txRes.equippedFrame || 'frame_founder',
+        current.character.avatar
+      );
+      playSound('achievement', current.settings.soundEnabled);
+      return { success: true };
+    } catch (err: any) {
+      console.error('[App] Founder claim failed:', err);
+      playSound('failure', current.settings.soundEnabled);
+      return { success: false, error: err?.message || 'Founder verification failed.' };
+    } finally {
+      frameActionInFlightRef.current = false;
+    }
   };
 
   const handleActivateOriginProtocol = () => {
     setState(prev => {
       if (!prev.character) return prev;
+      const discoveredCount = (prev.systemFragments || []).filter(
+        f => f.discoveryDate !== null
+      ).length;
+      if (discoveredCount < ORIGIN_REQUIRED_FRAGMENTS) return prev;
+
       const currentTitles = [...prev.character.titles];
       if (!currentTitles.includes('Origin Sovereign')) {
         currentTitles.push('Origin Sovereign');
       }
-      const currentFrames = prev.character.unlockedFrames || ['frame_default'];
-      const updatedFrames = currentFrames.includes('frame_monarch_shadow') ? currentFrames : [...currentFrames, 'frame_monarch_shadow'];
+      const currentFrames = prev.character.unlockedFrames || [DEFAULT_FRAME_ID];
+      const updatedFrames = Array.from(new Set([DEFAULT_FRAME_ID, ...currentFrames, 'frame_origin']));
+      const currentThemes = Array.from(
+        new Set([...STANDARD_FREE_THEMES, ...(prev.character.unlockedThemes || []), 'origin-protocol'])
+      );
+
+      localStorage.setItem('arise_theme', 'origin-protocol');
       playSound('levelUp', prev.settings.soundEnabled);
       return {
         ...prev,
@@ -668,86 +1537,163 @@ export default function App() {
           titles: currentTitles,
           activeTitle: 'Origin Sovereign',
           unlockedFrames: updatedFrames,
-          equippedFrame: 'frame_monarch_shadow'
+          equippedFrame: 'frame_origin',
+          unlockedThemes: currentThemes
+        },
+        settings: {
+          ...prev.settings,
+          themeMode: 'origin-protocol'
         }
       };
     });
+
+    if (firebaseUser) {
+      void saveEquippedFrameToCloud(firebaseUser, 'frame_origin').catch(() => {});
+      void syncUserGuildMemberFrame(firebaseUser.uid, 'frame_origin');
+    }
   };
 
-  // Reactive System Fragments Evaluation Engine
   useEffect(() => {
-    if (state.character) {
-      const evalRes = evaluateSystemFragments(state);
-      if (evalRes.newlyDiscovered.length > 0) {
-        setState(prev => ({
+    if (!state.character) return;
+    const evalRes = evaluateSystemFragments(state);
+    const discoveredCount = evalRes.updatedFragments.filter(f => f.discoveryDate !== null).length;
+    const hasOriginUnlocked = (state.character.unlockedThemes || []).includes('origin-protocol');
+    const shouldUnlockOrigin = discoveredCount >= ORIGIN_REQUIRED_FRAGMENTS && !hasOriginUnlocked;
+
+    const frameCtx = extractFrameEligibilityContext({
+      ...state,
+      systemFragments: evalRes.updatedFragments
+    });
+    const { normalizedUnlocked, newlyEarnedProgressionFrames } = resolveAuthorizedFrames(
+      state.character.unlockedFrames,
+      frameCtx
+    );
+
+    if (
+      evalRes.newlyDiscovered.length > 0 ||
+      shouldUnlockOrigin ||
+      newlyEarnedProgressionFrames.length > 0
+    ) {
+      setState(prev => {
+        if (!prev.character) return prev;
+        const baseThemes = Array.from(
+          new Set([...STANDARD_FREE_THEMES, ...(prev.character.unlockedThemes || [])])
+        );
+        const nextThemes =
+          discoveredCount >= ORIGIN_REQUIRED_FRAGMENTS && !baseThemes.includes('origin-protocol')
+            ? [...baseThemes, 'origin-protocol']
+            : baseThemes;
+
+        const nextFrames = Array.from(
+          new Set([
+            DEFAULT_FRAME_ID,
+            ...(prev.character.unlockedFrames || []),
+            ...normalizedUnlocked
+          ])
+        );
+
+        return {
           ...prev,
-          systemFragments: evalRes.updatedFragments
-        }));
+          systemFragments: evalRes.updatedFragments,
+          character: {
+            ...prev.character,
+            unlockedThemes: nextThemes,
+            unlockedFrames: nextFrames
+          }
+        };
+      });
+
+      if (shouldUnlockOrigin && firebaseUser) {
+        unlockOriginThemeWithTransaction(firebaseUser).catch(err => {
+          console.warn('[App] Origin fragment cloud unlock failed:', err);
+        });
       }
     }
   }, [
     state.character?.level,
+    state.character?.coins,
+    state.character?.equippedFrame,
+    state.character?.unlockedThemes,
+    state.character?.unlockedFrames,
+    state.settings?.themeMode,
+    state.founderClaimed,
+    state.lifeCalendarSettings,
     state.streak?.currentStreak,
+    state.streak?.longestStreak,
+    state.legacyTree?.isEternalAwakened,
+    state.legacyTree?.relics,
     state.fitnessLogs?.length,
     state.learningLogs?.length,
     state.businessLogs?.length,
     state.faithLogs?.length,
     state.quests?.filter(q => q.completed).length,
-    state.bossBattle?.completed
+    state.bossBattle?.completed,
+    state.systemFragments,
+    firebaseUser
   ]);
 
   const handleCompleteFocusSession = (minutes: number, xpEarned: number, coinsEarned: number) => {
+    const oldLevel = state.character?.level || 1;
+    let computedNewLevel = oldLevel;
+
     setState(prev => {
       if (!prev.character) return prev;
-      
-      // 1. Create focus session learning log
+
       const focusLog = {
         type: 'other' as const,
-        title: `⏱️ Focus Timer Session`,
+        title: `Focus Timer Session`,
         durationMinutes: minutes,
         progressPercent: 100,
-        notes: `Completed a timed focus session (${minutes} minutes) on the focus matrix.`
+        notes: `Completed a timed focus session (${minutes} minutes).`
       };
 
-      // Call logLearning to get updated state (this handles hsc mission, achievements, xp)
-      let nextState = logLearning(prev, focusLog);
-      
-      // 2. Add extra Discipline stats and Coins
+      const nextState = logLearning(prev, focusLog);
+
       if (nextState.character) {
         const disc = { ...nextState.character.stats.Discipline };
         disc.xp += xpEarned;
-        
-        let needed = disc.level * 50;
+
+        const needed = disc.level * 50;
         while (disc.xp >= needed) {
           disc.xp -= needed;
           disc.level += 1;
         }
         nextState.character.stats.Discipline = disc;
         nextState.character.coins += coinsEarned;
+        computedNewLevel = nextState.character.level;
       }
-      
+
       return nextState;
     });
+
+    if (computedNewLevel > oldLevel) {
+      setLevelUpAlert({ active: true, oldLevel, newLevel: computedNewLevel });
+      playSound('levelUp', state.settings.soundEnabled);
+    }
   };
 
   const handleLogFitness = (log: any) => {
     const next = logFitness(state, log);
     setState(next);
+    checkAndTriggerLevelUp(state, next);
   };
 
   const handleLogLearning = (log: any) => {
     const next = logLearning(state, log);
     setState(next);
+    checkAndTriggerLevelUp(state, next);
   };
 
   const handleLogBusiness = (log: any) => {
     const next = logBusiness(state, log);
     setState(next);
+    checkAndTriggerLevelUp(state, next);
   };
 
   const handleLogFaith = (log: any) => {
     const next = logFaith(state, log);
     setState(next);
+    checkAndTriggerLevelUp(state, next);
   };
 
   const handleResetProgress = () => {
@@ -761,7 +1707,16 @@ export default function App() {
   };
 
   const handleImportState = (imported: AppState) => {
-    setState(imported);
+    if (imported.character?.avatar && imported.character.avatar !== DEFAULT_ARISE_AVATAR) {
+      saveAvatarToStorage(imported.character.avatar).catch(err => {
+        console.warn('[App] Failed to save imported avatar to storage:', err);
+      });
+    }
+    const nextState = normalizeHydratedAppState(imported);
+    if (nextState.character) {
+      localStorage.setItem('arise_theme', nextState.settings.themeMode || 'dark-cyber');
+    }
+    setState(nextState);
     setActiveTab('dashboard');
   };
 
@@ -795,51 +1750,79 @@ export default function App() {
     });
   };
 
-  // 1. Render First-Time Onboarding Screen if no profile initialized
+  const navigateToTab = (tabId: string) => {
+    setActiveTab(tabId);
+    setMobileMenuOpen(false);
+    playSound('click', state.settings.soundEnabled);
+  };
+
+  const handleOpenJourneyTab = (subTab: JourneyDimensionTab) => {
+    setJourneyInitialTab(subTab);
+    setActiveTab('journey');
+    setMobileMenuOpen(false);
+    playSound('click', state.settings.soundEnabled);
+  };
+
+  const handleUpdatePersonalJourney = (
+    updater: (prev: PersonalJourneyData) => PersonalJourneyData
+  ) => {
+    setState(prev => {
+      const current = normalizePersonalJourney(prev.personalJourney, prev);
+      const nextJourney = updater(current);
+      return {
+        ...prev,
+        personalJourney: nextJourney
+      };
+    });
+  };
+
+  // 1. Onboarding Screen
   if (!state.character) {
     return (
       <ThemeProvider
         initialTheme={state.settings.themeMode}
-        onThemeChange={(newTheme) => handleUpdateSettings({ themeMode: newTheme })}
+        onThemeChange={(newTheme) => {
+          void handleActivateTheme(newTheme);
+        }}
       >
         <SystemInitialization
           onInitialize={handleSystemInitialize}
           soundEnabled={state.settings.soundEnabled}
+          onRestoreState={handleImportState}
         />
       </ThemeProvider>
     );
   }
 
-  // 2. Render Security PIN Entry if locked
+  // 2. Security PIN Entry
   if (state.settings.pinLock && !isAuthenticated) {
     return (
       <ThemeProvider
         initialTheme={state.settings.themeMode}
-        onThemeChange={(newTheme) => handleUpdateSettings({ themeMode: newTheme })}
+        onThemeChange={(newTheme) => {
+          void handleActivateTheme(newTheme);
+        }}
       >
-        <div className="min-h-screen bg-[#090D18] text-zinc-100 flex flex-col justify-center items-center px-4 font-sans relative select-none">
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(0,242,254,0.04),transparent_50%)] pointer-events-none" />
-
-          <div className="relative max-w-sm w-full bg-[#111B2D] border border-cyan-500/15 rounded-[14px] p-8 text-center space-y-6 shadow-[0_0_30px_rgba(0,242,254,0.02)] backdrop-blur-sm">
+        <div className="min-h-screen bg-[#060608] text-zinc-100 flex flex-col justify-center items-center px-4 relative select-none">
+          <div className="relative max-w-sm w-full bg-[#121216] border border-[#24242C] rounded-[2px] p-8 text-center space-y-6 shadow-[0_24px_48px_rgba(0,0,0,0.85)]">
             <div className="flex flex-col items-center gap-2">
-              <div className="w-12 h-12 rounded-xl bg-[#101726] border border-cyan-500/10 flex items-center justify-center mb-1">
-                <Lock className="w-5 h-5 text-cyan-400" />
+              <div className="w-12 h-12 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-center justify-center mb-1">
+                <Lock className="w-5 h-5 text-red-500" />
               </div>
-              <h2 className="text-[10px] font-mono tracking-[0.15em] uppercase text-zinc-500">SYSTEM LOCK</h2>
-              <h1 className="text-base font-semibold text-zinc-200 tracking-tight">SECURITY VERIFICATION</h1>
+              <span className="text-[11px] font-display text-zinc-400">Console Lock</span>
+              <h1 className="text-lg font-display text-white">Security Verification</h1>
             </div>
 
-            {/* Code slots */}
             <div className="flex justify-center gap-3 py-2">
               {[0, 1, 2, 3].map((idx) => {
                 const hasDigit = pinEntry.length > idx;
                 return (
                   <div
                     key={idx}
-                    className={`w-11 h-11 rounded-lg border flex items-center justify-center font-mono text-sm transition-all ${
+                    className={`w-11 h-11 rounded-[2px] border flex items-center justify-center font-display text-base transition-colors ${
                       hasDigit
-                        ? 'border-cyan-500 bg-cyan-950/20 text-cyan-400 scale-105 shadow-[0_0_10px_rgba(0,242,254,0.1)]'
-                        : 'border-zinc-800 bg-[#101726] text-zinc-700'
+                        ? 'border-red-600 bg-red-600/10 text-red-500'
+                        : 'border-[#24242C] bg-[#08080A] text-zinc-700'
                     }`}
                   >
                     {hasDigit ? '●' : ''}
@@ -848,33 +1831,32 @@ export default function App() {
               })}
             </div>
 
-            {pinError && <p className="text-red-400 text-xs font-mono tracking-wider animate-shake">{pinError}</p>}
+            {pinError && <p className="text-red-400 text-xs font-display animate-shake">{pinError}</p>}
 
-            {/* Keypad */}
             <div className="grid grid-cols-3 gap-2.5 max-w-xs mx-auto pt-2">
               {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
                 <button
                   key={digit}
                   onClick={() => handlePinDigit(digit)}
-                  className="py-3 bg-[#101726]/80 hover:bg-[#101726] border border-cyan-500/5 hover:border-cyan-500/25 text-sm font-medium rounded-xl cursor-pointer text-zinc-300 transition-all active:scale-95 hover:shadow-[0_0_10px_rgba(0,242,254,0.05)]"
+                  className="py-3 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-base font-display rounded-[2px] cursor-pointer text-white transition-colors tabular-nums"
                 >
                   {digit}
                 </button>
               ))}
               <button
                 onClick={handlePinClear}
-                className="py-3 bg-red-950/10 hover:bg-red-950/20 border border-red-500/20 text-red-400 text-[10px] font-mono rounded-xl cursor-pointer"
+                className="py-3 bg-[#0B0B0E] hover:bg-red-950/30 border border-red-600/30 text-red-400 text-xs font-display rounded-[2px] cursor-pointer transition-colors"
               >
-                CLEAR
+                Clear
               </button>
               <button
                 onClick={() => handlePinDigit('0')}
-                className="py-3 bg-[#101726]/80 hover:bg-[#101726] border border-cyan-500/5 hover:border-cyan-500/25 text-sm font-medium rounded-xl cursor-pointer text-zinc-300"
+                className="py-3 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-base font-display rounded-[2px] cursor-pointer text-white tabular-nums"
               >
                 0
               </button>
-              <div className="flex items-center justify-center text-zinc-600 text-[9px] font-mono tracking-wider uppercase">
-                SECURE LN
+              <div className="flex items-center justify-center text-zinc-500 text-[10px] font-display">
+                PIN
               </div>
             </div>
           </div>
@@ -883,405 +1865,534 @@ export default function App() {
     );
   }
 
-  // Define tab navigation elements
-  const NAV_ITEMS = [
-    { id: 'dashboard', label: 'Overview', icon: Home },
-    { id: 'quests', label: 'Daily Quests', icon: Compass },
-    { id: 'stats', label: 'Attributes & Stats', icon: Activity },
-    { id: 'inventory', label: 'Vault & Armory', icon: Box },
-    { id: 'legacy-tree', label: 'Legacy Tree', icon: TreePine },
-    { id: 'life-calendar', label: 'Life Calendar', icon: Calendar },
-    { id: 'trackers', label: 'Activity Logs', icon: Brain },
-    { id: 'focus', label: 'Focus Timer', icon: Clock },
-    { id: 'achievements', label: 'Achievements', icon: Trophy },
-    { id: 'calendar', label: 'Consistency Map', icon: CalendarDays },
-    { id: 'analytics', label: 'Performance Insights', icon: BarChart2 },
-    { id: 'settings', label: 'Settings', icon: SettingsIcon }
-  ];
-
   return (
     <ThemeProvider
       initialTheme={state.settings.themeMode}
-      onThemeChange={(newTheme) => handleUpdateSettings({ themeMode: newTheme })}
+      onThemeChange={(newTheme) => {
+        void handleActivateTheme(newTheme);
+      }}
     >
-      <div className={`min-h-screen bg-[#090D18] text-zinc-100 font-sans relative flex flex-col md:flex-row select-none theme-${state.settings.themeMode}`}>
-        {/* Offline Status Alert */}
+      <div className={`min-h-screen bg-[#060608] text-zinc-100 relative flex flex-col md:flex-row select-none theme-${state.settings.themeMode}`}>
         <OfflineIndicator />
 
-      {/* Premium subtle background lighting */}
-      <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-cyan-500/[0.015] rounded-full blur-[120px] pointer-events-none" />
-      <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-blue-500/[0.01] rounded-full blur-[120px] pointer-events-none" />
-
-      {/* 1. Desktop Sidebar Navigation */}
-      <aside className="hidden md:flex flex-col w-64 bg-[#101726] border-r border-cyan-500/10 p-5 shrink-0 z-20">
-        <div className="mb-6 flex items-center justify-between border-b border-cyan-500/10 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded bg-[#111B2D] border border-cyan-500/20 flex items-center justify-center">
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+        {/* 1. Desktop Vertical Command Rail */}
+        <aside className="hidden md:flex flex-col w-64 bg-[#0B0B0E] border-r border-[#24242C] p-5 shrink-0 z-20">
+          {/* Brand Header */}
+          <div className="mb-5 flex items-center justify-between border-b border-[#24242C] pb-4">
+            <div className="flex items-center gap-2.5">
+              <AriseBrandMark className="w-5 h-5 text-white shrink-0" />
+              <span className="font-display text-base tracking-[0.14em] text-white">
+                ARISE
+              </span>
             </div>
-            <span className="text-xs font-bold tracking-[0.08em] uppercase text-zinc-100 font-mono">
-              LifeOS Console
-            </span>
+            <span className="text-[11px] font-display text-zinc-500">OS 2.0</span>
           </div>
-          <span className="text-[9px] font-mono text-cyan-400 bg-cyan-950/30 border border-cyan-500/20 px-1.5 py-0.5 rounded uppercase tracking-wider">v1.4</span>
-        </div>
 
-        {/* Profile Card & Stats HUD */}
-        <div
-          onClick={() => setIsEditIdentityOpen(true)}
-          title="Click to edit System Identity"
-          className="mb-6 p-3.5 bg-[#111B2D]/60 hover:bg-[#111B2D]/90 border border-cyan-500/10 hover:border-cyan-500/30 rounded-[14px] space-y-2.5 shadow-[0_0_15px_rgba(0,242,254,0.02)] cursor-pointer group transition-all"
-        >
-          <div className="flex items-center gap-3">
-            <ProfileAvatar
-              avatar={state.character.avatar}
-              equippedFrame={state.character.equippedFrame}
-              level={state.character.level}
-              size="sm"
-              showLevelBadge={false}
-              isClickable={true}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex justify-between items-center text-[9px] font-mono text-zinc-500">
-                <span>OPERATOR</span>
-                <span className="text-cyan-400 font-medium tracking-wide uppercase">{state.character.rank.split(' ')[0]}</span>
+          {/* Operator Identity Block */}
+          <button
+            type="button"
+            onClick={() => setIsEditIdentityOpen(true)}
+            title="Edit Operator Identity"
+            className="mb-5 p-3.5 bg-[#121216] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] rounded-[2px] space-y-2.5 cursor-pointer group transition-colors text-left w-full"
+          >
+            <div className="flex items-center gap-3">
+              <ProfileAvatar
+                avatar={state.character.avatar}
+                equippedFrame={state.character.equippedFrame}
+                level={state.character.level}
+                size="sm"
+                showLevelBadge={false}
+                isClickable={false}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex justify-between items-center text-[11px] text-zinc-400">
+                  <span>Operator</span>
+                  <span className="font-display text-red-400">{state.character.rank}</span>
+                </div>
+                <h4 className="text-sm font-display text-white truncate mt-0.5">
+                  {state.character.name}
+                </h4>
               </div>
-              <h4 className="text-xs font-bold text-zinc-200 truncate tracking-tight group-hover:text-cyan-300 transition-colors">
-                {state.character.name}
-              </h4>
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-display text-zinc-400 border-t border-[#24242C] pt-2 tabular-nums">
+              <span className="text-white">Level {state.character.level ?? 1}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-zinc-200">{(state.character.coins ?? 0).toLocaleString()} Credits</span>
+            </div>
+          </button>
+
+          {/* Grouped Navigation */}
+          <nav className="space-y-5 flex-1 overflow-y-auto pr-1">
+            {NAV_GROUPS.map((group) => (
+              <div key={group.section} className="space-y-1">
+                <div className="px-2.5 pb-1 text-[10px] font-display tracking-wider uppercase text-zinc-500">
+                  {group.section}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => navigateToTab(item.id)}
+                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-[2px] text-xs cursor-pointer transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[#19191F] text-white border border-[#383844] font-medium'
+                          : 'bg-transparent border border-transparent text-zinc-400 hover:text-white hover:bg-[#121216]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-red-500' : 'text-zinc-500'}`} />
+                        <span className="truncate font-display tracking-wide">{item.label}</span>
+                      </span>
+                      {isActive && <span className="w-1.5 h-1.5 bg-red-600 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+
+          <div className="pt-4 border-t border-[#24242C] mt-3">
+            <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
+          </div>
+        </aside>
+
+        {/* 2. Mobile Compact Top Bar (48px height, <=15% sticky budget with bottom bar) */}
+        <header className="md:hidden sticky top-0 h-12 flex justify-between items-center px-3.5 bg-[#0B0B0E] border-b border-[#24242C] z-30 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsEditIdentityOpen(true)}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-start cursor-pointer"
+              aria-label="Edit operator identity"
+            >
+              <ProfileAvatar
+                avatar={state.character.avatar}
+                equippedFrame={state.character.equippedFrame}
+                level={state.character.level}
+                size="xs"
+                showLevelBadge={false}
+                isClickable={false}
+              />
+            </button>
+            <div className="flex items-center gap-1.5">
+              <AriseBrandMark className="w-4 h-4 text-white" />
+              <span className="font-display text-sm tracking-[0.14em] text-white">ARISE</span>
             </div>
           </div>
-          <div className="flex items-center justify-between text-[9px] text-zinc-400 font-mono border-t border-cyan-500/5 pt-2">
-            <span>LVL {state.character.level}</span>
-            <span className="text-zinc-600">•</span>
-            <span className="text-amber-400 font-bold">{state.character.coins.toLocaleString()} Coins</span>
-          </div>
-        </div>
 
-        {/* Sidebar Nav Buttons */}
-        <nav className="space-y-1.5 flex-1 overflow-y-auto pr-1">
-          {NAV_ITEMS.map((item) => {
+          <div className="flex items-center gap-3 text-xs font-display tabular-nums">
+            <span className="text-zinc-300">{(state.character.coins ?? 0).toLocaleString()} CR</span>
+            <span className="text-zinc-600">/</span>
+            <span className="text-red-400">LVL {state.character.level ?? 1}</span>
+          </div>
+        </header>
+
+        {/* 3. Main Workspace Canvas */}
+        <main className="flex-1 flex flex-col p-4 md:p-8 max-w-6xl mx-auto w-full overflow-y-auto pb-24 md:pb-10 relative z-10">
+          {activeTab === 'dashboard' && (
+            <Dashboard
+              character={state.character}
+              quests={state.quests}
+              streak={state.streak}
+              achievements={state.achievements}
+              inventory={state.inventory}
+              missions={state.missions || []}
+              onConsumeItem={handleConsumeItem}
+              onNavigate={setActiveTab}
+              soundEnabled={state.settings.soundEnabled}
+              onUpdateState={(fields) => setState(prev => ({ ...prev, ...fields }))}
+              onLogLearning={handleLogLearning}
+              onLogBusiness={handleLogBusiness}
+              onLogFaith={handleLogFaith}
+              onLogFitness={handleLogFitness}
+              learningLogs={state.learningLogs}
+              onEditIdentity={() => setIsEditIdentityOpen(true)}
+              fullState={state}
+              onToggleQuest={handleToggleQuest}
+              onUpdateJourney={handleUpdatePersonalJourney}
+              onOpenJourneyTab={handleOpenJourneyTab}
+            />
+          )}
+
+          {activeTab === 'journey' && (
+            <MyJourneyView
+              state={state}
+              onUpdateJourney={handleUpdatePersonalJourney}
+              onNavigateTab={navigateToTab}
+              soundEnabled={state.settings.soundEnabled}
+              initialTab={journeyInitialTab}
+            />
+          )}
+
+          {activeTab === 'guilds' && (
+            <GuildHubView
+              fullState={state}
+              onUpdateState={setState}
+              soundEnabled={state.settings.soundEnabled}
+            />
+          )}
+
+          {activeTab === 'quests' && (
+            <QuestsList
+              quests={state.quests}
+              bossBattle={state.bossBattle}
+              character={state.character}
+              onToggleQuest={handleToggleQuest}
+              onAddQuest={handleAddQuest}
+              onRollQuests={handleRollQuests}
+              soundEnabled={state.settings.soundEnabled}
+              questPlanner={state.questPlanner}
+              onUpdateQuestPlanner={handleUpdateQuestPlanner}
+              fullState={state}
+              onUpdateJourney={handleUpdatePersonalJourney}
+            />
+          )}
+
+          {activeTab === 'stats' && (
+            <StatsView
+              character={state.character}
+              soundEnabled={state.settings.soundEnabled}
+            />
+          )}
+
+          {activeTab === 'inventory' && (
+            <InventoryView
+              inventory={state.inventory}
+              character={state.character}
+              fullState={state}
+              onConsumeItem={handleConsumeItem}
+              onOpenChest={handleOpenChest}
+              onClaimEarnedCrate={handleClaimEarnedCrate}
+              onEquipTitle={handleEquipTitle}
+              soundEnabled={state.settings.soundEnabled}
+              systemFragments={state.systemFragments}
+              unlockedThemes={(state.character.unlockedThemes || STANDARD_FREE_THEMES) as ThemeMode[]}
+              unlockedFrames={state.character.unlockedFrames || ['frame_default']}
+              founderClaimed={state.founderClaimed || false}
+              legacyRelics={state.legacyTree?.relics}
+              onUnlockTheme={handleUnlockTheme}
+              onActivateTheme={handleActivateTheme}
+              onEquipFrame={handleEquipFrame}
+              onUnlockFrameWithCoins={handleUnlockFrameWithCoins}
+              onClaimProgressionFrame={handleClaimProgressionFrame}
+              onClaimFounder={handleClaimFounder}
+              streakDays={state.streak.currentStreak}
+              longestStreakDays={state.streak.longestStreak}
+              isAuthenticated={Boolean(firebaseUser)}
+              isEternalAwakened={Boolean(state.legacyTree?.isEternalAwakened)}
+              hasDefeatedBoss={Boolean(state.bossBattle?.completed || state.missions?.some(m => m.bossBattle?.completed))}
+              onActivateOriginProtocol={handleActivateOriginProtocol}
+            />
+          )}
+
+          {activeTab === 'legacy-tree' && (
+            <LegacyTreeView
+              state={state}
+              onUpdateState={setState}
+              soundEnabled={state.settings.soundEnabled}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
+
+          {activeTab === 'trackers' && (
+            <Trackers
+              onLogFitness={handleLogFitness}
+              onLogLearning={handleLogLearning}
+              onLogBusiness={handleLogBusiness}
+              onLogFaith={handleLogFaith}
+              fitnessLogs={state.fitnessLogs}
+              learningLogs={state.learningLogs}
+              businessLogs={state.businessLogs}
+              faithLogs={state.faithLogs}
+              character={state.character}
+              soundEnabled={state.settings.soundEnabled}
+            />
+          )}
+
+          {activeTab === 'focus' && (
+            <FocusMode
+              onCompleteSession={handleCompleteFocusSession}
+              soundEnabled={state.settings.soundEnabled}
+            />
+          )}
+
+          {activeTab === 'achievements' && (
+            <AchievementsView
+              achievements={state.achievements}
+              soundEnabled={state.settings.soundEnabled}
+            />
+          )}
+
+          {activeTab === 'life-calendar' && (
+            <LifeCalendar
+              state={state}
+              onUpdateState={setState}
+            />
+          )}
+
+          {activeTab === 'calendar' && (
+            <CalendarHeatmap
+              xpHistory={state.xpHistory}
+              currentStreak={state.streak.currentStreak}
+              longestStreak={state.streak.longestStreak}
+            />
+          )}
+
+          {activeTab === 'analytics' && (
+            <AnalyticsView
+              character={state.character}
+              xpHistory={state.xpHistory}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              settings={state.settings}
+              character={state.character}
+              onUpdateSettings={handleUpdateSettings}
+              onResetProgress={handleResetProgress}
+              onImportState={handleImportState}
+              fullState={state}
+              soundEnabled={state.settings.soundEnabled}
+              onUpdateLifeCalendarSettings={handleUpdateLifeCalendarSettings}
+              onUpdateAvatar={handleUpdateAvatar}
+            />
+          )}
+        </main>
+
+        {/* 4. Mobile Thumb-Zone Bottom Command Dock (56px height) */}
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 h-14 bg-[#0B0B0E] border-t border-[#24242C] grid grid-cols-5 z-30">
+          {MOBILE_PRIMARY_TABS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
-                onClick={() => {
-                  setActiveTab(item.id);
-                  playSound('click', state.settings.soundEnabled);
-                }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-                  isActive
-                    ? 'bg-cyan-500/10 border border-cyan-500/25 text-cyan-400 font-semibold shadow-[0_0_12px_rgba(0,242,254,0.04)]'
-                    : 'bg-transparent border border-transparent text-zinc-400 hover:text-cyan-400 hover:bg-cyan-500/5'
+                onClick={() => navigateToTab(item.id)}
+                className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
+                  isActive ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-cyan-400' : 'text-zinc-500'}`} />
-                <span className="tracking-wide">{item.label}</span>
+                {isActive && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
+                <Icon className={`w-4 h-4 mb-0.5 ${isActive ? 'text-red-500' : ''}`} />
+                <span className="text-[10px] font-display whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
+          <button
+            onClick={() => {
+              setMobileMenuOpen(prev => !prev);
+              playSound('click', state.settings.soundEnabled);
+            }}
+            className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
+              mobileMenuOpen ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            {mobileMenuOpen && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
+            {mobileMenuOpen ? <X className="w-4 h-4 mb-0.5 text-red-500" /> : <Menu className="w-4 h-4 mb-0.5" />}
+            <span className="text-[10px] font-display whitespace-nowrap">Commands</span>
+          </button>
         </nav>
 
-        {/* Android PWA Install Option */}
-        <div className="pt-4 border-t border-cyan-500/10 mt-2">
-          <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
-        </div>
-      </aside>
+        {/* Mobile Slide-Up Command Drawer */}
+        {mobileMenuOpen && (
+          <div
+            className="md:hidden fixed inset-0 z-40 bg-black/80 flex items-end animate-fadeIn"
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <div
+              className="w-full max-h-[80vh] bg-[#121216] border-t border-[#383844] p-5 pb-20 overflow-y-auto space-y-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-[#24242C] pb-3">
+                <span className="font-display text-sm text-white">All Command Modules</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
+                  aria-label="Close commands drawer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-      {/* 2. Mobile Floating header Bar */}
-      <header className="md:hidden flex justify-between items-center px-4 py-3 bg-[#101726] border-b border-cyan-500/10 z-20 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <ProfileAvatar
-            avatar={state.character.avatar}
-            equippedFrame={state.character.equippedFrame}
-            level={state.character.level}
-            size="xs"
-            showLevelBadge={false}
-            isClickable={true}
-            onClick={() => setIsEditIdentityOpen(true)}
-          />
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="text-xs font-bold tracking-[0.1em] uppercase font-mono text-zinc-200">LifeOS</span>
+              <div className="space-y-4">
+                {NAV_GROUPS.map((group) => (
+                  <div key={group.section} className="space-y-1.5">
+                    <div className="text-[10px] font-display uppercase tracking-wider text-zinc-500">
+                      {group.section}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            onClick={() => navigateToTab(item.id)}
+                            className={`flex items-center gap-2.5 px-3 min-h-[44px] rounded-[2px] border text-left transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-[#19191F] border-red-600 text-white'
+                                : 'bg-[#0B0B0E] border-[#24242C] text-zinc-300 hover:text-white'
+                            }`}
+                          >
+                            <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-red-500' : 'text-zinc-500'}`} />
+                            <span className="text-xs font-display truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pt-2 border-t border-[#24242C]">
+                <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2.5">
-          <PWAInstallButton variant="compact" soundEnabled={state.settings.soundEnabled} />
-          <div className="flex items-center gap-1.5 text-[10px] font-mono">
-            <span className="text-zinc-300 font-medium">{state.character.coins} Coins</span>
-            <span className="text-zinc-600">|</span>
-            <span className="text-cyan-400 font-medium">LVL {state.character.level}</span>
+        )}
+
+        {/* BRUTALIST CRIMSON/WHITE LEVEL UP OVERLAY */}
+        {levelUpAlert && (
+          <div className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div className="relative max-w-sm w-full bg-[#121216] border border-[#383844] p-8 rounded-[2px] text-center space-y-6 shadow-[0_24px_48px_rgba(0,0,0,0.95)] animate-scaleUp overflow-hidden">
+              <div className="h-[2px] w-full bg-red-600 absolute top-0 left-0 animate-level-slash" />
+
+              <div className="flex flex-col items-center gap-2">
+                <span className="text-[11px] font-display tracking-widest text-red-500 uppercase">
+                  Progression Milestone
+                </span>
+                <h1 className="text-xl font-display text-white">
+                  Level Up Achieved
+                </h1>
+              </div>
+
+              <div className="flex justify-center items-center gap-6 py-5 border-y border-[#24242C] tabular-nums">
+                <div className="text-center">
+                  <span className="text-[10px] text-zinc-500 block font-display">Previous</span>
+                  <span className="text-2xl font-display text-zinc-400">{levelUpAlert.oldLevel}</span>
+                </div>
+                <ChevronRight className="w-5 h-5 text-red-600" />
+                <div className="text-center">
+                  <span className="text-[10px] text-red-400 block font-display">Current</span>
+                  <span className="text-3xl font-display text-white">{levelUpAlert.newLevel}</span>
+                </div>
+              </div>
+
+              <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
+                Operator capacity expanded. Health and energy reserves have been replenished to maximum.
+              </p>
+
+              <button
+                onClick={() => setLevelUpAlert(null)}
+                className="w-full py-3 bg-red-600 hover:bg-red-500 text-white font-display text-xs rounded-[2px] cursor-pointer transition-colors"
+              >
+                Continue
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        )}
 
-      {/* 3. Main Workspace Area */}
-      <main className="flex-1 flex flex-col p-4 md:p-8 max-w-5xl mx-auto w-full overflow-y-auto pb-24 md:pb-8 relative z-10">
-        {activeTab === 'dashboard' && (
-          <Dashboard
+        {/* CALM WELCOME BACK DIALOG (Never treats a paused streak as loss) */}
+        {streakBrokenAlert && (
+          <div className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div className="relative max-w-sm w-full bg-[#121216] border border-[#383844] p-7 rounded-[2px] text-center space-y-5 shadow-[0_24px_48px_rgba(0,0,0,0.95)]">
+              <div className="flex flex-col items-center gap-2">
+                <div className="w-12 h-12 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-center justify-center mb-1">
+                  <Flame className="w-5 h-5 text-[#DC2626]" />
+                </div>
+                <span className="text-[11px] font-display text-[#A1A1AA] uppercase">Welcome Back</span>
+                <h1 className="text-base font-display text-white">Your Progress Still Stands</h1>
+              </div>
+
+              <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
+                A pause in daily check-ins never erases what you have already built. Your peak rhythm ({state.streak.longestStreak} days), achievements, and memories remain permanently yours.
+              </p>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setStreakBrokenAlert(false)}
+                  className="w-full py-3 bg-[#DC2626] hover:bg-[#B91C1C] text-white font-display text-xs rounded-[2px] cursor-pointer transition-colors"
+                >
+                  Start Fresh Today
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const today = getTodayDateString();
+                      handleUpdatePersonalJourney((prev) => ({
+                        ...prev,
+                        dayContexts: {
+                          ...prev.dayContexts,
+                          [today]: { date: today, mode: 'rest', updatedAt: new Date().toISOString() }
+                        }
+                      }));
+                      setStreakBrokenAlert(false);
+                    }}
+                    className="py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] text-zinc-300 font-mono text-[11px] uppercase rounded-[2px] cursor-pointer transition-colors"
+                  >
+                    Mark Rest Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const today = getTodayDateString();
+                      handleUpdatePersonalJourney((prev) => ({
+                        ...prev,
+                        dayContexts: {
+                          ...prev.dayContexts,
+                          [today]: { date: today, mode: 'difficult', updatedAt: new Date().toISOString() }
+                        }
+                      }));
+                      setStreakBrokenAlert(false);
+                    }}
+                    className="py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] text-zinc-300 font-mono text-[11px] uppercase rounded-[2px] cursor-pointer transition-colors"
+                  >
+                    Difficult Day
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <PWAInstallBanner soundEnabled={state.settings.soundEnabled} />
+
+        {isUnlocking && (
+          <SystemUnlockTransition
+            startPhase={2}
+            soundEnabled={state.settings.soundEnabled}
+            onComplete={() => {
+              setIsUnlocking(false);
+              setShowWelcome(true);
+            }}
+          />
+        )}
+
+        {showWelcome && state.character && (
+          <WelcomeOverlay
+            userName={state.character.name}
+            missionDay={calculateMissionDay(state.character.createdAt)}
+            isFirstDayOrUnlock={isFirstDayOrUnlock}
+            onDismiss={() => setShowWelcome(false)}
+          />
+        )}
+
+        {state.character && (
+          <EditSystemIdentityModal
+            isOpen={isEditIdentityOpen}
+            onClose={() => setIsEditIdentityOpen(false)}
             character={state.character}
-            quests={state.quests}
-            streak={state.streak}
-            achievements={state.achievements}
-            inventory={state.inventory}
-            missions={state.missions || []}
-            onConsumeItem={handleConsumeItem}
-            onNavigate={setActiveTab}
-            soundEnabled={state.settings.soundEnabled}
-            onUpdateState={(fields) => setState(prev => ({ ...prev, ...fields }))}
-            onLogLearning={handleLogLearning}
-            onLogBusiness={handleLogBusiness}
-            onLogFaith={handleLogFaith}
-            onLogFitness={handleLogFitness}
-            learningLogs={state.learningLogs}
-            onEditIdentity={() => setIsEditIdentityOpen(true)}
-          />
-        )}
-
-        {activeTab === 'quests' && (
-          <QuestsList
-            quests={state.quests}
-            bossBattle={state.bossBattle}
-            character={state.character}
-            onToggleQuest={handleToggleQuest}
-            onAddQuest={handleAddQuest}
-            onRollQuests={handleRollQuests}
-            soundEnabled={state.settings.soundEnabled}
-            questPlanner={state.questPlanner}
-            onUpdateQuestPlanner={handleUpdateQuestPlanner}
-          />
-        )}
-
-        {activeTab === 'stats' && (
-          <StatsView
-            character={state.character}
-            soundEnabled={state.settings.soundEnabled}
-          />
-        )}
-
-        {activeTab === 'inventory' && (
-          <InventoryView
-            inventory={state.inventory}
-            character={state.character}
-            onConsumeItem={handleConsumeItem}
-            onOpenChest={handleOpenChest}
-            onEquipTitle={handleEquipTitle}
-            soundEnabled={state.settings.soundEnabled}
-            systemFragments={state.systemFragments}
-            unlockedThemes={state.character.unlockedThemes || ['dark-cyber', 'neon-blue', 'monarch-purple']}
-            unlockedFrames={state.character.unlockedFrames || ['frame_default']}
-            founderClaimed={state.founderClaimed || false}
-            legacyRelics={state.legacyTree?.relics}
-            onUnlockTheme={handleUnlockTheme}
-            onEquipFrame={handleEquipFrame}
-            onUnlockFrameWithCoins={handleUnlockFrameWithCoins}
-            onClaimFounder={handleClaimFounder}
-            streakDays={state.streak.currentStreak}
-            hasDefeatedBoss={Boolean(state.bossBattle?.completed || state.missions?.some(m => m.bossBattle?.completed))}
-            onActivateOriginProtocol={handleActivateOriginProtocol}
-          />
-        )}
-
-        {activeTab === 'legacy-tree' && (
-          <LegacyTreeView
-            state={state}
-            onUpdateState={setState}
-            soundEnabled={state.settings.soundEnabled}
-            onNavigateTab={(tab) => setActiveTab(tab)}
-          />
-        )}
-
-        {activeTab === 'trackers' && (
-          <Trackers
-            onLogFitness={handleLogFitness}
-            onLogLearning={handleLogLearning}
-            onLogBusiness={handleLogBusiness}
-            onLogFaith={handleLogFaith}
-            fitnessLogs={state.fitnessLogs}
-            learningLogs={state.learningLogs}
-            businessLogs={state.businessLogs}
-            faithLogs={state.faithLogs}
-            character={state.character}
-            soundEnabled={state.settings.soundEnabled}
-          />
-        )}
-
-        {activeTab === 'focus' && (
-          <FocusMode
-            onCompleteSession={handleCompleteFocusSession}
-            soundEnabled={state.settings.soundEnabled}
-          />
-        )}
-
-        {activeTab === 'achievements' && (
-          <AchievementsView
-            achievements={state.achievements}
-            soundEnabled={state.settings.soundEnabled}
-          />
-        )}
-
-        {activeTab === 'life-calendar' && (
-          <LifeCalendar
-            state={state}
-            onUpdateState={setState}
-          />
-        )}
-
-        {activeTab === 'calendar' && (
-          <CalendarHeatmap
-            xpHistory={state.xpHistory}
-            currentStreak={state.streak.currentStreak}
-            longestStreak={state.streak.longestStreak}
-          />
-        )}
-
-        {activeTab === 'analytics' && (
-          <AnalyticsView
-            character={state.character}
-            xpHistory={state.xpHistory}
-          />
-        )}
-
-        {activeTab === 'settings' && (
-          <SettingsView
-            settings={state.settings}
-            character={state.character}
-            onUpdateSettings={handleUpdateSettings}
-            onResetProgress={handleResetProgress}
-            onImportState={handleImportState}
-            fullState={state}
-            soundEnabled={state.settings.soundEnabled}
-            onUpdateLifeCalendarSettings={handleUpdateLifeCalendarSettings}
+            onSaveAvatar={handleUpdateAvatar}
             onUpdateAvatar={handleUpdateAvatar}
+            soundEnabled={state.settings.soundEnabled}
           />
         )}
-      </main>
-
-      {/* 4. Mobile Bottom Navigation Drawer */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-[#101726] border-t border-cyan-500/10 flex justify-around py-2.5 z-20 overflow-x-auto gap-2">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => {
-                setActiveTab(item.id);
-                playSound('click', state.settings.soundEnabled);
-              }}
-              className={`flex flex-col items-center justify-center cursor-pointer transition-colors text-zinc-500 hover:text-zinc-300 min-w-[70px] shrink-0 pb-1 ${
-                isActive ? 'text-cyan-400 font-semibold' : ''
-              }`}
-            >
-              <Icon className="w-4 h-4 mb-1" />
-              <span className="text-[9px] tracking-tight">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* LEVEL UP OVERLAY DIALOG */}
-      {levelUpAlert && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-fadeIn">
-          <div className="relative max-w-sm w-full bg-[#111B2D] border border-cyan-500/20 p-8 rounded-[14px] text-center space-y-6 shadow-[0_0_30px_rgba(0,242,254,0.04)] animate-scaleUp">
-            <div className="flex flex-col items-center gap-2">
-              <div className="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center mb-1">
-                <Sparkles className="w-5 h-5 text-cyan-400" />
-              </div>
-              <h2 className="text-[10px] font-mono tracking-[0.15em] text-cyan-400 uppercase font-semibold">WORKSPACE UPGRADE</h2>
-              <h1 className="text-base font-bold text-zinc-100 tracking-tight">
-                SYSTEM CALIBRATION COMPLETE
-              </h1>
-            </div>
-
-            <div className="flex justify-center items-center gap-6 py-4 border-y border-cyan-500/10">
-              <div className="text-center">
-                <span className="text-[9px] text-zinc-500 block font-mono uppercase tracking-wider">PREVIOUS</span>
-                <span className="text-lg font-medium text-zinc-400">{levelUpAlert.oldLevel}</span>
-              </div>
-              <ChevronRight className="w-5 h-5 text-zinc-500" />
-              <div className="text-center">
-                <span className="text-[9px] text-cyan-400 block font-mono uppercase tracking-wider">CURRENT</span>
-                <span className="text-xl font-bold text-cyan-400">{levelUpAlert.newLevel}</span>
-              </div>
-            </div>
-
-            <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
-              Your overall attribute progression has been cataloged. Health and energy limits have been fully replenished. Keep maintaining your daily routines.
-            </p>
-
-            <button
-              onClick={() => setLevelUpAlert(null)}
-              className="w-full py-2.5 bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold text-xs rounded-xl cursor-pointer transition-all uppercase tracking-wider shadow-[0_0_15px_rgba(0,242,254,0.1)]"
-            >
-              Continue Console
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* STREAK BROKEN DIALOG OVERLAY */}
-      {streakBrokenAlert && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-fadeIn">
-          <div className="relative max-w-sm w-full bg-[#111B2D] border border-red-500/20 p-8 rounded-[14px] text-center space-y-5 shadow-[0_0_30px_rgba(239,68,68,0.04)]">
-            <div className="flex flex-col items-center gap-2">
-              <div className="w-12 h-12 rounded-xl bg-red-500/10 border border-red-500/25 flex items-center justify-center mb-1">
-                <Flame className="w-5 h-5 text-red-400" />
-              </div>
-              <h2 className="text-[10px] font-mono tracking-[0.15em] text-red-400 uppercase font-semibold">STREAK RESET</h2>
-              <h1 className="text-base font-bold text-zinc-100">ROUTINE DEGRADED</h1>
-            </div>
-
-            <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
-              You did not complete your check-in series yesterday. Your multiplier has reverted back to zero. Refocus and establish consistency today.
-            </p>
-
-            <button
-              onClick={() => setStreakBrokenAlert(false)}
-              className="w-full py-2.5 bg-[#101726] hover:bg-[#101726]/80 border border-cyan-500/10 hover:border-cyan-500/20 text-zinc-100 font-bold text-xs rounded-xl cursor-pointer transition-all uppercase tracking-wider"
-            >
-              Restart Sequence
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Floating Android PWA Install Banner */}
-      <PWAInstallBanner soundEnabled={state.settings.soundEnabled} />
-
-      {/* ARISE Signature System Unlock Transition (0.8s total duration) */}
-      {isUnlocking && (
-        <SystemUnlockTransition
-          startPhase={2}
-          soundEnabled={state.settings.soundEnabled}
-          onComplete={() => {
-            setIsUnlocking(false);
-            setShowWelcome(true);
-          }}
-        />
-      )}
-
-      {/* Floating Welcome Overlay (auto-dismiss ~1.5s, non-blocking) */}
-      {showWelcome && state.character && (
-        <WelcomeOverlay
-          userName={state.character.name}
-          missionDay={calculateMissionDay(state.character.createdAt)}
-          isFirstDayOrUnlock={isFirstDayOrUnlock}
-          onDismiss={() => setShowWelcome(false)}
-        />
-      )}
-
-      {/* Edit System Identity Modal */}
-      {state.character && (
-        <EditSystemIdentityModal
-          isOpen={isEditIdentityOpen}
-          onClose={() => setIsEditIdentityOpen(false)}
-          character={state.character}
-          onSaveAvatar={handleUpdateAvatar}
-          soundEnabled={state.settings.soundEnabled}
-        />
-      )}
       </div>
     </ThemeProvider>
   );

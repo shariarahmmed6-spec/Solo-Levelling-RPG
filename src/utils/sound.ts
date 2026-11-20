@@ -1,212 +1,431 @@
-// Web Audio API Retro/Futuristic Sound Generator
+import { SoundCategoryId, SoundEventId, SoundSettings } from '../types';
+
+export type PlayableSoundType =
+  | SoundEventId
+  | 'buttonClick'
+  | 'reward'
+  | 'bossDefeated'
+  | 'heal'
+  | 'systemUnlock';
+
+export const DEFAULT_SOUND_SETTINGS: SoundSettings = {
+  masterEnabled: true,
+  volume: 75,
+  categories: {
+    interface: true,
+    progression: true,
+    operations: true,
+    social: true
+  },
+  events: {
+    click: true,
+    missionStart: true,
+    missionComplete: true,
+    levelUp: true,
+    xpEarned: true,
+    achievement: true,
+    failure: true,
+    allDailyComplete: true,
+    guildInvite: true,
+    dailyLogin: true
+  }
+};
+
+let activeSoundSettings: SoundSettings = { ...DEFAULT_SOUND_SETTINGS };
+
+export function normalizeSoundSettings(
+  soundEnabled: boolean,
+  partial?: Partial<SoundSettings>
+): SoundSettings {
+  return {
+    masterEnabled: partial?.masterEnabled ?? soundEnabled,
+    volume: typeof partial?.volume === 'number' ? Math.max(0, Math.min(100, partial.volume)) : 75,
+    categories: {
+      ...DEFAULT_SOUND_SETTINGS.categories,
+      ...(partial?.categories || {})
+    },
+    events: {
+      ...DEFAULT_SOUND_SETTINGS.events,
+      ...(partial?.events || {})
+    }
+  };
+}
+
+export function syncSoundSettings(settings?: SoundSettings | null, fallbackEnabled: boolean = true) {
+  activeSoundSettings = normalizeSoundSettings(fallbackEnabled, settings || undefined);
+}
+
+const EVENT_CATEGORY_MAP: Record<SoundEventId, SoundCategoryId> = {
+  click: 'interface',
+  dailyLogin: 'interface',
+  failure: 'interface',
+  missionStart: 'operations',
+  missionComplete: 'operations',
+  allDailyComplete: 'operations',
+  xpEarned: 'progression',
+  levelUp: 'progression',
+  achievement: 'progression',
+  guildInvite: 'social'
+};
+
+export const SOUND_CATEGORY_LABELS: Record<
+  SoundCategoryId,
+  { label: string; description: string }
+> = {
+  interface: {
+    label: 'Interface',
+    description: 'Tactile clicks, login chimes, and alerts'
+  },
+  progression: {
+    label: 'Progression',
+    description: 'XP gains, rank advancement, and milestones'
+  },
+  operations: {
+    label: 'Operations',
+    description: 'Mission activation, completion, and daily cadence'
+  },
+  social: {
+    label: 'Social',
+    description: 'Guild invitations and cooperative alerts'
+  }
+};
+
+export const SOUND_EVENT_META: Record<
+  SoundEventId,
+  { label: string; category: SoundCategoryId }
+> = {
+  click: { label: 'System Click', category: 'interface' },
+  missionStart: { label: 'Mission Start', category: 'operations' },
+  missionComplete: { label: 'Mission Complete', category: 'operations' },
+  xpEarned: { label: 'XP Earned', category: 'progression' },
+  levelUp: { label: 'Level Up', category: 'progression' },
+  achievement: { label: 'Achievement Unlocked', category: 'progression' },
+  allDailyComplete: { label: 'All Daily Complete', category: 'operations' },
+  dailyLogin: { label: 'Daily Login', category: 'interface' },
+  guildInvite: { label: 'Guild Invitation', category: 'social' },
+  failure: { label: 'System Alert / Failure', category: 'interface' }
+};
+
+function resolveCanonicalEvent(type: PlayableSoundType): SoundEventId {
+  switch (type) {
+    case 'buttonClick':
+      return 'click';
+    case 'reward':
+      return 'missionComplete';
+    case 'heal':
+      return 'xpEarned';
+    case 'bossDefeated':
+      return 'allDailyComplete';
+    case 'systemUnlock':
+      return 'missionStart';
+    default:
+      return type;
+  }
+}
 
 let audioCtx: AudioContext | null = null;
 
-function getAudioContext() {
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
   if (!audioCtx) {
-    audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    audioCtx = new AudioCtx();
   }
   if (audioCtx.state === 'suspended') {
-    audioCtx.resume();
+    audioCtx.resume().catch(() => {
+      // Ignore autoplay blocks prior to user gesture
+    });
   }
   return audioCtx;
 }
 
-export function playSound(
-  type: 'click' | 'buttonClick' | 'levelUp' | 'reward' | 'achievement' | 'bossDefeated' | 'failure' | 'heal' | 'systemUnlock',
-  soundEnabled: boolean
+function playTone(
+  ctx: AudioContext,
+  options: {
+    startTime: number;
+    duration: number;
+    freqStart: number;
+    freqEnd?: number;
+    type?: OscillatorType;
+    peakGain: number;
+    attack?: number;
+  }
 ) {
-  if (!soundEnabled) return;
+  const {
+    startTime,
+    duration,
+    freqStart,
+    freqEnd,
+    type = 'sine',
+    peakGain,
+    attack = 0.008
+  } = options;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const filter = ctx.createBiquadFilter();
+
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(2400, startTime);
+
+  osc.type = type;
+  osc.frequency.setValueAtTime(freqStart, startTime);
+  if (freqEnd && freqEnd !== freqStart) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), startTime + duration);
+  }
+
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(Math.max(0.0001, peakGain), startTime + attack);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+
+  osc.start(startTime);
+  osc.stop(startTime + duration + 0.02);
+}
+
+export function playSound(
+  type: PlayableSoundType,
+  soundEnabled: boolean = true,
+  overrideForce: boolean = false
+) {
+  const canonical = resolveCanonicalEvent(type);
+  const category = EVENT_CATEGORY_MAP[canonical];
+
+  if (!overrideForce) {
+    if (!soundEnabled || !activeSoundSettings.masterEnabled) return;
+    if (activeSoundSettings.volume <= 0) return;
+    if (!activeSoundSettings.categories[category]) return;
+    if (!activeSoundSettings.events[canonical]) return;
+  }
+
+  const vol = Math.max(0.02, (activeSoundSettings.volume / 100) * 0.22);
 
   try {
     const ctx = getAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
-    switch (type) {
-      case 'systemUnlock': {
-        // Quiet, gentle tactical activation tone & soft scanner hum
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(280, now);
-        osc.frequency.exponentialRampToValueAtTime(560, now + 0.3);
-        osc.frequency.exponentialRampToValueAtTime(840, now + 0.65);
-
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.linearRampToValueAtTime(0.04, now + 0.15);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.75);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.8);
-        break;
-      }
-      case 'buttonClick':
+    switch (canonical) {
       case 'click': {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(600, now);
-        osc.frequency.exponentialRampToValueAtTime(100, now + 0.05);
-
-        gain.gain.setValueAtTime(0.1, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.05);
+        // Ultra-crisp damped industrial switch click
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.032,
+          freqStart: 420,
+          freqEnd: 140,
+          type: 'triangle',
+          peakGain: vol * 0.45,
+          attack: 0.002
+        });
         break;
       }
 
-      case 'heal': {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(200, now);
-        osc.frequency.exponentialRampToValueAtTime(1200, now + 0.4);
-
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.exponentialRampToValueAtTime(0.15, now + 0.1);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.4);
+      case 'dailyLogin': {
+        // Low-key warm atmospheric dual-note welcome
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.28,
+          freqStart: 220,
+          freqEnd: 220,
+          type: 'sine',
+          peakGain: vol * 0.35,
+          attack: 0.03
+        });
+        playTone(ctx, {
+          startTime: now + 0.09,
+          duration: 0.35,
+          freqStart: 329.63,
+          freqEnd: 329.63,
+          type: 'sine',
+          peakGain: vol * 0.32,
+          attack: 0.03
+        });
         break;
       }
 
-      case 'reward': {
-        // Two quick high chime notes
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        
-        osc.frequency.setValueAtTime(880, now); // A5
-        osc.frequency.setValueAtTime(1318.51, now + 0.08); // E6
+      case 'missionStart': {
+        // Clean precision lock-on chord (D4 -> A4 -> D5)
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.16,
+          freqStart: 293.66,
+          type: 'sine',
+          peakGain: vol * 0.45,
+          attack: 0.015
+        });
+        playTone(ctx, {
+          startTime: now + 0.07,
+          duration: 0.22,
+          freqStart: 440,
+          type: 'triangle',
+          peakGain: vol * 0.4,
+          attack: 0.015
+        });
+        playTone(ctx, {
+          startTime: now + 0.15,
+          duration: 0.32,
+          freqStart: 587.33,
+          type: 'sine',
+          peakGain: vol * 0.42,
+          attack: 0.015
+        });
+        break;
+      }
 
-        gain.gain.setValueAtTime(0.1, now);
-        gain.gain.setValueAtTime(0.08, now + 0.08);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      case 'missionComplete': {
+        // Crisp two-tone architectural confirmation chime (A4 -> E5)
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.18,
+          freqStart: 440,
+          type: 'sine',
+          peakGain: vol * 0.55,
+          attack: 0.01
+        });
+        playTone(ctx, {
+          startTime: now + 0.08,
+          duration: 0.34,
+          freqStart: 659.25,
+          type: 'triangle',
+          peakGain: vol * 0.5,
+          attack: 0.01
+        });
+        break;
+      }
 
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.4);
+      case 'xpEarned': {
+        // Subtle ascending harmonic shimmer
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.24,
+          freqStart: 360,
+          freqEnd: 540,
+          type: 'sine',
+          peakGain: vol * 0.4,
+          attack: 0.02
+        });
         break;
       }
 
       case 'levelUp': {
-        // Ascending major chord fanfare
-        const notes = [261.63, 329.63, 392.00, 523.25, 659.25, 783.99, 1046.50]; // C4, E4, G4, C5, E5, G5, C6
-        notes.forEach((freq, i) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(freq, now + i * 0.06);
-
-          gain.gain.setValueAtTime(0, now);
-          gain.gain.linearRampToValueAtTime(0.12, now + i * 0.06 + 0.01);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.25);
-
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + i * 0.06);
-          osc.stop(now + i * 0.06 + 0.3);
+        // Deep cinematic sub-bass swell + resonant crisp fifth/octave cadence
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.65,
+          freqStart: 98,
+          freqEnd: 130.81,
+          type: 'sine',
+          peakGain: vol * 0.7,
+          attack: 0.04
+        });
+        const notes = [261.63, 392.0, 523.25, 659.25, 783.99];
+        notes.forEach((freq, idx) => {
+          playTone(ctx, {
+            startTime: now + 0.06 + idx * 0.075,
+            duration: 0.42,
+            freqStart: freq,
+            type: idx % 2 === 0 ? 'sine' : 'triangle',
+            peakGain: vol * 0.48,
+            attack: 0.012
+          });
         });
         break;
       }
 
       case 'achievement': {
-        // Epic sweeping bell sound
-        const osc = ctx.createOscillator();
-        const subOsc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        const subGain = ctx.createGain();
-
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, now); // C5
-        osc.frequency.exponentialRampToValueAtTime(1567.98, now + 0.6); // G6
-
-        subOsc.type = 'sawtooth';
-        subOsc.frequency.setValueAtTime(130.81, now); // C3
-        subOsc.frequency.exponentialRampToValueAtTime(261.63, now + 0.4); // C4
-
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-
-        subGain.gain.setValueAtTime(0.08, now);
-        subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        subOsc.connect(subGain);
-        subGain.connect(ctx.destination);
-
-        osc.start(now);
-        osc.stop(now + 0.65);
-        subOsc.start(now);
-        subOsc.stop(now + 0.45);
+        // Authoritative dual-harmonic milestone resonance
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.48,
+          freqStart: 196,
+          type: 'sine',
+          peakGain: vol * 0.5,
+          attack: 0.02
+        });
+        playTone(ctx, {
+          startTime: now + 0.04,
+          duration: 0.5,
+          freqStart: 587.33,
+          type: 'triangle',
+          peakGain: vol * 0.45,
+          attack: 0.015
+        });
+        playTone(ctx, {
+          startTime: now + 0.14,
+          duration: 0.55,
+          freqStart: 880,
+          type: 'sine',
+          peakGain: vol * 0.42,
+          attack: 0.015
+        });
         break;
       }
 
-      case 'bossDefeated': {
-        // Intense cinematic success arpeggio and heavy thunder sweep
-        const oscSweep = ctx.createOscillator();
-        const sweepGain = ctx.createGain();
-        oscSweep.type = 'sawtooth';
-        oscSweep.frequency.setValueAtTime(800, now);
-        oscSweep.frequency.exponentialRampToValueAtTime(80, now + 0.8);
+      case 'allDailyComplete': {
+        // Disciplined 3-step cadence resolution
+        const cadence = [293.66, 369.99, 440, 587.33, 880];
+        cadence.forEach((freq, idx) => {
+          playTone(ctx, {
+            startTime: now + idx * 0.08,
+            duration: 0.45,
+            freqStart: freq,
+            type: 'sine',
+            peakGain: vol * 0.45,
+            attack: 0.015
+          });
+        });
+        break;
+      }
 
-        sweepGain.gain.setValueAtTime(0.1, now);
-        sweepGain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
-
-        oscSweep.connect(sweepGain);
-        sweepGain.connect(ctx.destination);
-        oscSweep.start(now);
-        oscSweep.stop(now + 0.9);
-
-        // Major resolution fanfare
-        const chords = [196.00, 293.66, 392.00, 493.88, 587.33, 783.99]; // G3, D4, G4, B4, D5, G5
-        chords.forEach((freq, idx) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'square';
-          osc.frequency.setValueAtTime(freq, now + 0.3 + idx * 0.05);
-
-          gain.gain.setValueAtTime(0, now);
-          gain.gain.linearRampToValueAtTime(0.05, now + 0.3 + idx * 0.05 + 0.01);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3 + idx * 0.05 + 0.5);
-
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + 0.3 + idx * 0.05);
-          osc.stop(now + 0.3 + idx * 0.05 + 0.6);
+      case 'guildInvite': {
+        // Subtle twin communications pulse
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.14,
+          freqStart: 523.25,
+          type: 'sine',
+          peakGain: vol * 0.42,
+          attack: 0.01
+        });
+        playTone(ctx, {
+          startTime: now + 0.14,
+          duration: 0.22,
+          freqStart: 659.25,
+          type: 'sine',
+          peakGain: vol * 0.45,
+          attack: 0.01
         });
         break;
       }
 
       case 'failure': {
-        // Sad sliding down sound
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(300, now);
-        osc.frequency.linearRampToValueAtTime(100, now + 0.5);
-
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.55);
+        // Low muted double thud (non-jarring, industrial)
+        playTone(ctx, {
+          startTime: now,
+          duration: 0.14,
+          freqStart: 150,
+          freqEnd: 95,
+          type: 'triangle',
+          peakGain: vol * 0.5,
+          attack: 0.005
+        });
+        playTone(ctx, {
+          startTime: now + 0.13,
+          duration: 0.18,
+          freqStart: 115,
+          freqEnd: 72,
+          type: 'sine',
+          peakGain: vol * 0.45,
+          attack: 0.005
+        });
         break;
       }
     }
   } catch (err) {
-    console.error('Audio playback failed', err);
+    console.warn('Audio playback skipped:', err);
   }
 }

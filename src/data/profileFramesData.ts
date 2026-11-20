@@ -1,120 +1,352 @@
 import { ProfileFrame } from '../types';
 
+export const DEFAULT_FRAME_ID = 'frame_default';
+export const ORIGIN_FRAME_REQUIRED_FRAGMENTS = 100;
+
 export const ALL_PROFILE_FRAMES: ProfileFrame[] = [
   {
     id: 'frame_default',
     name: 'Standard Operative',
-    description: 'Standard issue tactical HUD frame for all awakening hunters.',
+    description: 'Baseline structural interface casing assigned upon operative registration.',
     rarity: 'common',
     unlockType: 'default',
-    unlockRequirement: 'Available by default',
-    borderStyle: 'border border-cyan-500/30 rounded-xl',
-    glowColor: 'rgba(0, 242, 254, 0.2)'
+    unlockRequirement: 'Default Unlock',
+    borderStyle: 'border-[#32323E]',
+    glowColor: '#52525B'
   },
   {
     id: 'frame_bronze',
-    name: 'Bronze Vanguard',
-    description: 'Forged from hardened bronze alloy. Awarded to hunters proving their initial resolve.',
+    name: 'Graphite Vanguard',
+    description: 'Reinforced industrial bronze-graphite plating issued to Level 5 field operatives.',
     rarity: 'common',
     unlockType: 'level',
+    unlockRequirement: 'Reach Level 5',
     requiredLevel: 5,
-    unlockRequirement: 'Reach Level 5 or acquire for 200 Coins',
-    coinCost: 200,
-    borderStyle: 'border-2 border-amber-600/80 shadow-[0_0_12px_rgba(217,119,6,0.3)] rounded-xl',
-    glowColor: 'rgba(217, 119, 6, 0.4)'
+    borderStyle: 'border-[#B47B4C]',
+    glowColor: '#B47B4C'
   },
   {
     id: 'frame_emerald',
-    name: 'Cyber Emerald',
-    description: 'High-frequency jade matrix with integrated bio-synthetic telemetry circuitry.',
+    name: 'Tactical Steel',
+    description: 'Machined high-tensile steel bezel calibrated with emerald-slate tactical optics.',
     rarity: 'rare',
     unlockType: 'coins',
-    unlockRequirement: 'Acquire for 500 Coins or obtain from Rare Crate',
+    unlockRequirement: '500 Coins or obtain from Rare Crate',
     coinCost: 500,
-    borderStyle: 'border-2 border-emerald-400 shadow-[0_0_16px_rgba(16,185,129,0.5)] rounded-xl',
-    glowColor: 'rgba(16, 185, 129, 0.5)'
+    crateTiers: ['chest_rare'],
+    borderStyle: 'border-[#10B981]',
+    glowColor: '#10B981'
   },
   {
     id: 'frame_cyber_blue',
-    name: 'Neon Blue Sentry',
-    description: 'Supercharged neon blue flux capacitor casing with dual-corner bracket notches.',
+    name: 'Tungsten Sentry',
+    description: 'Cold-rolled tungsten armor rim fitted with dual sentry telemetry rails.',
     rarity: 'rare',
     unlockType: 'crate',
-    unlockRequirement: 'Unlocked from Rare Mystery Crate or 600 Coins',
+    unlockRequirement: 'Rare Mystery Crate or 600 Coins',
     coinCost: 600,
-    borderStyle: 'border-2 border-cyan-400 shadow-[0_0_18px_rgba(0,242,254,0.6)] rounded-xl',
-    glowColor: 'rgba(0, 242, 254, 0.6)'
+    crateTiers: ['chest_rare'],
+    borderStyle: 'border-[#38BDF8]',
+    glowColor: '#38BDF8'
   },
   {
     id: 'frame_crimson_knight',
-    name: 'Crimson Knight',
-    description: 'Blood-red obsidian carbon weave worn by elite dungeon strike forces.',
+    name: 'Crimson Vanguard',
+    description: 'Obsidian command casing forged with surgical crimson corner chevrons.',
     rarity: 'epic',
-    unlockType: 'coins',
-    unlockRequirement: 'Acquire for 800 Coins or obtain from Epic Mystery Crate',
-    coinCost: 800,
-    borderStyle: 'border-2 border-red-500 shadow-[0_0_20px_rgba(239,68,68,0.6)] rounded-xl',
-    glowColor: 'rgba(239, 68, 68, 0.6)'
+    unlockType: 'crate',
+    unlockRequirement: 'Epic Mystery Crate or 1,200 Coins',
+    coinCost: 1200,
+    crateTiers: ['chest_epic'],
+    animated: true,
+    borderStyle: 'border-[#DC2626]',
+    glowColor: '#DC2626'
   },
   {
     id: 'frame_commander',
     name: 'Commander Aegis',
-    description: 'Regal golden double-bezel frame decorated with imperial commander honors.',
+    description: 'High-command double-rail gold-obsidian bezel issued exclusively to Level 20 Commanders.',
     rarity: 'epic',
     unlockType: 'level',
+    unlockRequirement: 'Reach Level 20',
     requiredLevel: 20,
-    unlockRequirement: 'Reach Hunter Level 20 or acquire for 1,200 Coins',
-    coinCost: 1200,
-    borderStyle: 'border-2 border-amber-400 shadow-[0_0_22px_rgba(245,158,11,0.65)] rounded-xl',
-    glowColor: 'rgba(245, 158, 11, 0.65)'
+    animated: true,
+    borderStyle: 'border-[#F59E0B]',
+    glowColor: '#F59E0B'
   },
   {
     id: 'frame_legendary',
-    name: 'Monarch Void Aura',
-    description: 'Forged from concentrated shadow essence. Whispers with sovereign monarch authority.',
+    name: 'Sovereign Noir',
+    description: 'Monolithic obsidian-silver plate engineered for unbroken 30-day discipline.',
     rarity: 'legendary',
     unlockType: 'streak',
+    unlockRequirement: 'Legendary Crate or 30-Day Streak',
     requiredStreak: 30,
-    unlockRequirement: 'Maintain a 30-Day Daily Streak or obtain from Legendary Crate',
+    crateTiers: ['chest_legendary'],
     animated: true,
-    borderStyle: 'border-2 border-purple-400 shadow-[0_0_25px_rgba(168,85,247,0.7)] animate-frame-pulse rounded-xl',
-    glowColor: 'rgba(168, 85, 247, 0.7)'
+    borderStyle: 'border-[#E4E4E7]',
+    glowColor: '#A855F7'
   },
   {
     id: 'frame_founder',
     name: 'Founder Vanguard 001',
-    description: 'Limited edition legacy frame commemorating early pioneers of the ARISE System.',
-    rarity: 'legendary',
+    description: 'Permanent archival casing reserved for verified Cohort 001 Founder Collection accounts.',
+    rarity: 'mythic',
     unlockType: 'founder',
-    unlockRequirement: 'Claim the secret Founder Collection',
+    unlockRequirement: 'Founder Collection',
     animated: true,
-    borderStyle: 'border-2 border-amber-300 shadow-[0_0_25px_rgba(251,191,36,0.8)] animate-frame-pulse rounded-xl',
-    glowColor: 'rgba(251, 191, 36, 0.8)'
+    borderStyle: 'border-[#DC2626]',
+    glowColor: '#DC2626'
   },
   {
     id: 'frame_origin',
     name: 'Origin Protocol Sovereign',
-    description: 'The supreme mythic frame of the Universe. Emits radiant prismatic chromatic shifts.',
+    description: 'Architectural apex monolith unlocked by synchronizing all 100 System Fragments.',
     rarity: 'mythic',
     unlockType: 'fragments',
-    unlockRequirement: 'Collect all 100 System Fragments (#001 to #100)',
+    unlockRequirement: 'Discover all 100 System Fragments',
+    requiredFragments: ORIGIN_FRAME_REQUIRED_FRAGMENTS,
     animated: true,
-    borderStyle: 'border-2 border-cyan-300 shadow-[0_0_30px_rgba(56,189,248,0.9)] animate-chromatic animate-frame-pulse rounded-xl',
-    glowColor: 'rgba(56, 189, 248, 0.9)'
+    borderStyle: 'border-[#FAFAFA]',
+    glowColor: '#DC2626'
   },
   {
     id: 'frame_eternal',
-    name: 'Eternal Tree Sovereign',
-    description: 'The transcendent cosmic frame of the fully awakened Eternal Tree. Luminous celestial boughs pulse with immortal life.',
+    name: 'Eternal Legacy Seal',
+    description: 'Ceremonial white-gold seal awarded upon awakening the Eternal Legacy Tree and all 5 Relics.',
     rarity: 'mythic',
-    unlockType: 'founder',
-    unlockRequirement: 'Awaken the Eternal Tree and uncover all 5 Hidden Relics',
+    unlockType: 'legacy',
+    unlockRequirement: 'Awaken the Eternal Tree and uncover all 5 Relics',
     animated: true,
-    borderStyle: 'border-2 border-emerald-300 shadow-[0_0_35px_rgba(52,211,153,0.9)] animate-frame-pulse rounded-xl',
-    glowColor: 'rgba(52, 211, 153, 0.9)'
+    borderStyle: 'border-[#FDE68A]',
+    glowColor: '#F59E0B'
   }
 ];
 
-export function getFrameById(id?: string): ProfileFrame {
-  return ALL_PROFILE_FRAMES.find(f => f.id === id) || ALL_PROFILE_FRAMES[0];
+export interface FrameEligibilityContext {
+  level: number;
+  currentStreak: number;
+  longestStreak: number;
+  discoveredFragments: number;
+  founderClaimed: boolean;
+  allLegacyRelicsUnlocked: boolean;
+}
+
+export interface FrameProgressionEvaluation {
+  eligible: boolean;
+  progressLabel?: string;
+  requirementError?: string;
+}
+
+/**
+ * Strict catalog lookup — returns undefined for unknown or invalid frame IDs.
+ */
+export function getFrameCatalogItem(id?: string | null): ProfileFrame | undefined {
+  if (!id) return undefined;
+  return ALL_PROFILE_FRAMES.find((f) => f.id === id);
+}
+
+/**
+ * Safe catalog lookup — always falls back to Standard Operative (`frame_default`).
+ */
+export function getFrameById(id?: string | null): ProfileFrame {
+  return getFrameCatalogItem(id) || ALL_PROFILE_FRAMES[0];
+}
+
+/**
+ * Whether a frame can be purchased directly with ARISE Coins.
+ */
+export function isFrameCoinPurchasable(frame: ProfileFrame): boolean {
+  return typeof frame.coinCost === 'number' && frame.coinCost > 0;
+}
+
+/**
+ * Strict ownership check against a user's persisted unlockedFrames list.
+ * Standard Operative (`frame_default`) is always owned.
+ */
+export function isFrameOwned(frameId: string, unlockedFrames?: string[]): boolean {
+  if (frameId === DEFAULT_FRAME_ID) return true;
+  if (!Array.isArray(unlockedFrames)) return false;
+  return unlockedFrames.includes(frameId);
+}
+
+/**
+ * Evaluate non-coin progression/collection unlock conditions for a frame.
+ */
+export function evaluateFrameProgression(
+  frame: ProfileFrame,
+  ctx: FrameEligibilityContext
+): FrameProgressionEvaluation {
+  const bestStreak = Math.max(Number(ctx.currentStreak || 0), Number(ctx.longestStreak || 0));
+
+  if (frame.id === DEFAULT_FRAME_ID || frame.unlockType === 'default') {
+    return { eligible: true, progressLabel: 'Unlocked by default' };
+  }
+
+  if (frame.requiredLevel !== undefined) {
+    const eligible = Number(ctx.level || 1) >= frame.requiredLevel;
+    return {
+      eligible,
+      progressLabel: `Level ${Math.min(Number(ctx.level || 1), frame.requiredLevel)} / ${frame.requiredLevel}`,
+      requirementError: eligible
+        ? undefined
+        : `Requires Level ${frame.requiredLevel} (currently Level ${Number(ctx.level || 1)}).`
+    };
+  }
+
+  if (frame.requiredStreak !== undefined) {
+    const eligible = bestStreak >= frame.requiredStreak;
+    return {
+      eligible,
+      progressLabel: `${Math.min(bestStreak, frame.requiredStreak)} / ${frame.requiredStreak} Day Streak`,
+      requirementError: eligible
+        ? undefined
+        : `Requires a ${frame.requiredStreak}-Day Streak or a Legendary Mystery Crate (best streak: ${bestStreak} days).`
+    };
+  }
+
+  if (frame.id === 'frame_origin' || frame.unlockType === 'fragments') {
+    const req = frame.requiredFragments ?? ORIGIN_FRAME_REQUIRED_FRAGMENTS;
+    const count = Number(ctx.discoveredFragments || 0);
+    const eligible = count >= req;
+    return {
+      eligible,
+      progressLabel: `${Math.min(count, req)} / ${req} Fragments`,
+      requirementError: eligible
+        ? undefined
+        : `Requires all ${req} System Fragments (${count}/${req} discovered).`
+    };
+  }
+
+  if (frame.id === 'frame_founder' || frame.unlockType === 'founder') {
+    const eligible = Boolean(ctx.founderClaimed);
+    return {
+      eligible,
+      progressLabel: eligible ? 'Founder Cohort 001 Verified' : 'Founder Collection Required',
+      requirementError: eligible
+        ? undefined
+        : 'Founder Vanguard 001 is restricted to verified Founder Collection accounts.'
+    };
+  }
+
+  if (frame.id === 'frame_eternal' || frame.unlockType === 'legacy') {
+    const eligible = Boolean(ctx.allLegacyRelicsUnlocked);
+    return {
+      eligible,
+      progressLabel: eligible ? 'All 5 Legacy Relics Awakened' : 'Awaken Eternal Tree (5/5 Relics)',
+      requirementError: eligible
+        ? undefined
+        : 'Requires awakening the Eternal Legacy Tree and uncovering all 5 Legacy Relics.'
+    };
+  }
+
+  return {
+    eligible: false,
+    progressLabel: frame.unlockRequirement,
+    requirementError: frame.unlockRequirement
+  };
+}
+
+/**
+ * Normalize a user's owned frames list:
+ * - Always includes `frame_default`
+ * - Drops unknown/deprecated frame IDs (e.g. legacy typo `frame_monarch_shadow`)
+ * - Preserves legitimate coin/crate unlocks
+ * - Automatically syncs verified level/streak/fragment/legacy progression unlocks
+ * - Enforces strict Founder eligibility (`frame_founder` requires `founderClaimed === true`)
+ */
+export function resolveAuthorizedFrames(
+  unlockedFrames: string[] | undefined,
+  ctx: FrameEligibilityContext
+): {
+  normalizedUnlocked: string[];
+  newlyEarnedProgressionFrames: string[];
+} {
+  const validCatalogIds = new Set(ALL_PROFILE_FRAMES.map((f) => f.id));
+  const existingValid = new Set<string>([DEFAULT_FRAME_ID]);
+
+  if (Array.isArray(unlockedFrames)) {
+    for (const id of unlockedFrames) {
+      // Migrate deprecated typo `frame_monarch_shadow` -> `frame_origin` only if 100 fragments discovered
+      if (id === 'frame_monarch_shadow') {
+        if (ctx.discoveredFragments >= ORIGIN_FRAME_REQUIRED_FRAGMENTS) {
+          existingValid.add('frame_origin');
+        }
+        continue;
+      }
+      if (!validCatalogIds.has(id)) continue;
+      // Enforce strict Founder eligibility
+      if (id === 'frame_founder' && !ctx.founderClaimed) continue;
+      existingValid.add(id);
+    }
+  }
+
+  const newlyEarnedProgressionFrames: string[] = [];
+
+  for (const frame of ALL_PROFILE_FRAMES) {
+    if (frame.id === DEFAULT_FRAME_ID) continue;
+    // Only auto-grant progression/collection frames whose real requirement is met
+    if (
+      frame.requiredLevel !== undefined ||
+      frame.requiredStreak !== undefined ||
+      frame.id === 'frame_origin' ||
+      frame.id === 'frame_founder' ||
+      frame.id === 'frame_eternal'
+    ) {
+      const evalRes = evaluateFrameProgression(frame, ctx);
+      if (evalRes.eligible && !existingValid.has(frame.id)) {
+        existingValid.add(frame.id);
+        newlyEarnedProgressionFrames.push(frame.id);
+      }
+    }
+  }
+
+  return {
+    normalizedUnlocked: Array.from(existingValid),
+    newlyEarnedProgressionFrames
+  };
+}
+
+/**
+ * Resolve equipped frame safely — guarantees the equipped frame exists in catalog AND is owned.
+ */
+export function resolveEquippedFrame(
+  equippedFrame: string | undefined | null,
+  authorizedUnlocked: string[]
+): string {
+  if (!equippedFrame) return DEFAULT_FRAME_ID;
+  const candidate = equippedFrame === 'frame_monarch_shadow' ? 'frame_origin' : equippedFrame;
+  if (!getFrameCatalogItem(candidate)) return DEFAULT_FRAME_ID;
+  if (!isFrameOwned(candidate, authorizedUnlocked)) return DEFAULT_FRAME_ID;
+  return candidate;
+}
+
+/**
+ * Helper to extract FrameEligibilityContext from an AppState-like object.
+ */
+export function extractFrameEligibilityContext(state: {
+  character?: { level?: number } | null;
+  streak?: { currentStreak?: number; longestStreak?: number };
+  systemFragments?: { discoveryDate: string | null }[];
+  founderClaimed?: boolean;
+  legacyTree?: { relics?: { unlocked: boolean }[]; isEternalAwakened?: boolean };
+}): FrameEligibilityContext {
+  const discoveredFragments = Array.isArray(state.systemFragments)
+    ? state.systemFragments.filter((f) => f.discoveryDate !== null).length
+    : 0;
+
+  const relics = state.legacyTree?.relics || [];
+  const allLegacyRelicsUnlocked =
+    relics.length >= 5 &&
+    relics.every((r) => r.unlocked) &&
+    Boolean(state.legacyTree?.isEternalAwakened);
+
+  return {
+    level: Number(state.character?.level ?? 1),
+    currentStreak: Number(state.streak?.currentStreak ?? 0),
+    longestStreak: Number(state.streak?.longestStreak ?? 0),
+    discoveredFragments,
+    founderClaimed: Boolean(state.founderClaimed),
+    allLegacyRelicsUnlocked
+  };
 }

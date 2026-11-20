@@ -4,9 +4,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
-  // Support GitHub Pages subpath deployment automatically (e.g. /my-repo/) or root custom domains
-  const base = process.env.VITE_BASE_PATH || './';
+export default defineConfig(({ command }) => {
+  // Use '/' in dev server so ESM/iframe assets resolve cleanly; keep './' or VITE_BASE_PATH for production builds
+  const base = command === 'serve' ? '/' : (process.env.VITE_BASE_PATH || './');
 
   return {
     base,
@@ -49,6 +49,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
@@ -82,19 +83,35 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
     ],
+    build: {
+      chunkSizeWarningLimit: 1500,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('firebase')) return 'firebase';
+              if (id.includes('recharts') || id.includes('d3-')) return 'charts';
+              if (id.includes('lucide-react')) return 'icons';
+              if (id.includes('motion')) return 'motion';
+              if (id.includes('react') || id.includes('scheduler')) return 'vendor';
+            }
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
     },
     server: {
+      allowedHosts: true,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
+      // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},

@@ -28,11 +28,13 @@ export interface ProfileFrame {
   name: string;
   description: string;
   rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
-  unlockType: 'level' | 'coins' | 'crate' | 'streak' | 'fragments' | 'founder' | 'default';
+  unlockType: 'level' | 'coins' | 'crate' | 'streak' | 'fragments' | 'founder' | 'legacy' | 'default';
   unlockRequirement: string;
   coinCost?: number;
   requiredLevel?: number;
   requiredStreak?: number;
+  requiredFragments?: number;
+  crateTiers?: ('chest_rare' | 'chest_epic' | 'chest_legendary')[];
   animated?: boolean;
   borderStyle: string;
   glowColor: string;
@@ -136,6 +138,34 @@ export interface Achievement {
   rewardFragmentNumber?: number;
   rewardFrameId?: string;
   rewardTitle?: string;
+}
+
+export type SupplyCrateId = 'crate_common' | 'chest_rare' | 'chest_epic' | 'chest_legendary';
+export type SupplyCrateRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
+export interface CrateOpeningRecord {
+  id: string;
+  crateId: SupplyCrateId;
+  crateName: string;
+  crateRarity: SupplyCrateRarity;
+  openedAt: string;
+  coins: number;
+  xp: number;
+  rewardItem?: string;
+  rewardDescription?: string;
+  rewardCategory?: 'coins' | 'supply' | 'frame' | 'title' | 'fragment';
+  rewardRarity: SupplyCrateRarity;
+  frameId?: string;
+  title?: string;
+  fragmentNumber?: number;
+  fragmentName?: string;
+}
+
+export interface CrateMilestoneClaim {
+  claimKey: string;
+  crateId: SupplyCrateId;
+  sourceLabel: string;
+  claimedAt: string;
 }
 
 export interface InventoryItem {
@@ -359,6 +389,123 @@ export interface LegacyTreeData {
   isEternalAwakened?: boolean;
 }
 
+export type SoundEventId =
+  | 'click'
+  | 'missionStart'
+  | 'missionComplete'
+  | 'levelUp'
+  | 'xpEarned'
+  | 'achievement'
+  | 'failure'
+  | 'allDailyComplete'
+  | 'guildInvite'
+  | 'dailyLogin';
+
+export type SoundCategoryId = 'interface' | 'progression' | 'operations' | 'social';
+
+export interface SoundSettings {
+  masterEnabled: boolean;
+  volume: number; // 0 to 100
+  categories: Record<SoundCategoryId, boolean>;
+  events: Record<SoundEventId, boolean>;
+}
+
+export type DayContextMode = 'active' | 'rest' | 'difficult' | 'paused_goals';
+
+export type JourneyMemoryCategory =
+  | 'victory'
+  | 'difficulty'
+  | 'lesson'
+  | 'milestone'
+  | 'proud'
+  | 'perseverance'
+  | 'reflection';
+
+export type DashboardProgressCategory =
+  | 'study'
+  | 'fitness'
+  | 'faith'
+  | 'business'
+  | 'discipline'
+  | 'custom';
+
+export interface PersonalAmbition {
+  id: string;
+  title: string;
+  whyItMatters: string;
+  supportingHabits: string[];
+  status: 'active' | 'paused' | 'completed';
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface PersonalIdentity {
+  futureSelfTitle: string;
+  futureSelfVision: string;
+  whyIStarted: string;
+  personalValues: string[];
+  longTermAmbitions: PersonalAmbition[];
+  updatedAt?: string;
+}
+
+export interface JourneyMemory {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  content: string;
+  category: JourneyMemoryCategory;
+  lessonLearned?: string;
+  photoId?: string; // Stored locally in IndexedDB so Firestore stays lean & private
+  pinnedToLegacy?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyReflection {
+  id: string;
+  date: string; // YYYY-MM-DD
+  gratefulFor?: string;
+  proudOf?: string;
+  learned?: string;
+  whatWasDifficult?: string;
+  tomorrowIntention?: string;
+  savedAt: string;
+}
+
+export interface DayContextRecord {
+  date: string; // YYYY-MM-DD
+  mode: DayContextMode;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface PersonalAccomplishment {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  category: string;
+  note?: string;
+  highlighted?: boolean;
+  createdAt: string;
+}
+
+export interface DashboardPreferences {
+  visibleCategories: DashboardProgressCategory[];
+  highlightedAchievementIds: string[];
+  showReflectionPrompt: boolean;
+  dismissedReflectionDates?: string[];
+}
+
+export interface PersonalJourneyData {
+  identity: PersonalIdentity;
+  memories: JourneyMemory[];
+  reflections: DailyReflection[];
+  dayContexts: { [date: string]: DayContextRecord };
+  customAccomplishments: PersonalAccomplishment[];
+  pausedMissionIds: string[];
+  dashboardPreferences: DashboardPreferences;
+}
+
 export interface AppState {
   character: Character | null;
   quests: Quest[];
@@ -374,6 +521,7 @@ export interface AppState {
   settings: {
     pinLock: string; // Empty if disabled
     soundEnabled: boolean;
+    soundSettings?: SoundSettings;
     vibrationEnabled: boolean;
     notificationsEnabled: boolean;
     themeMode: ThemeMode;
@@ -386,4 +534,8 @@ export interface AppState {
   lifeReflections?: { [date: string]: string };
   lifeHistoryArchive?: { [date: string]: DailyLifeArchive };
   legacyTree?: LegacyTreeData;
+  crateHistory?: CrateOpeningRecord[];
+  crateClaims?: CrateMilestoneClaim[];
+  personalJourney?: PersonalJourneyData;
 }
+

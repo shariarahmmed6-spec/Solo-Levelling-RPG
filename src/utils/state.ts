@@ -1,7 +1,9 @@
-import { AppState, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment } from '../types';
+import { AppState, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment, CrateOpeningRecord, SupplyCrateId, SupplyCrateRarity } from '../types';
 import { playSound } from './sound';
 import { generateGoalQuests } from './aiMissions';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from '../data/systemFragmentsData';
+import { getCrateDefinition } from '../data/supplyCachesData';
+import { createDefaultPersonalJourney } from '../data/journeyData';
 
 // Helper to format date as YYYY-MM-DD
 export function getTodayDateString(): string {
@@ -654,7 +656,10 @@ export function getInitialState(): AppState {
     lifeReflections: {},
     lifeHistoryArchive: {},
     systemFragments: INITIAL_SYSTEM_FRAGMENTS,
-    founderClaimed: false
+    founderClaimed: false,
+    crateHistory: [],
+    crateClaims: [],
+    personalJourney: createDefaultPersonalJourney()
   };
 }
 
@@ -908,66 +913,238 @@ export function toggleQuestCompletion(
   };
 }
 
-// Open chest loot container simulation
+export interface CrateOpenLoot {
+  crateId: SupplyCrateId;
+  crateName: string;
+  coins: number;
+  xp: number;
+  rewardItem?: string;
+  rewardDescription?: string;
+  rewardCategory: 'Coins' | 'Recovery Supply' | 'Identity Frame' | 'Exclusive Title';
+  rarity: SupplyCrateRarity;
+  rewardRarity: SupplyCrateRarity;
+  frameId?: string;
+  title?: string;
+  fragment?: SystemFragment;
+  record: CrateOpeningRecord;
+}
+
+export interface CrateOpenResult {
+  success: boolean;
+  loot: CrateOpenLoot | null;
+  error?: string;
+  newState: AppState;
+}
+
+// Open supply cache container with truthful, zero-duplicate rewards and persisted history
 export function openChest(
   state: AppState,
   chestId: string
-): { success: boolean; loot: { coins: number; xp: number; rewardItem?: string; rarity: string; frameId?: string } | null; newState: AppState } {
-  if (!state.character) return { success: false, loot: null, newState: state };
+): CrateOpenResult {
+  if (!state.character) {
+    return {
+      success: false,
+      loot: null,
+      error: 'Operative profile not initialized.',
+      newState: state
+    };
+  }
 
-  const itemIndex = state.inventory.findIndex(item => item.id === chestId && item.quantity > 0);
-  if (itemIndex === -1) return { success: false, loot: null, newState: state };
+  const itemIndex = state.inventory.findIndex(
+    (item) => (item.id === chestId || item.type === chestId) && item.quantity > 0
+  );
+  if (itemIndex === -1) {
+    return {
+      success: false,
+      loot: null,
+      error: 'You do not own an available supply cache of this tier.',
+      newState: state
+    };
+  }
 
-  const updatedInventory = [...state.inventory];
-  updatedInventory[itemIndex] = {
-    ...updatedInventory[itemIndex],
-    quantity: updatedInventory[itemIndex].quantity - 1
+  const targetItem = state.inventory[itemIndex];
+  const resolvedCrateId = (
+    targetItem.id === 'crate_common' ||
+    targetItem.id === 'chest_rare' ||
+    targetItem.id === 'chest_epic' ||
+    targetItem.id === 'chest_legendary'
+      ? targetItem.id
+      : targetItem.type
+  ) as SupplyCrateId;
+
+  const crateDef = getCrateDefinition(resolvedCrateId);
+  if (!crateDef) {
+    return {
+      success: false,
+      loot: null,
+      error: 'Selected container is not a valid supply cache.',
+      newState: state
+    };
+  }
+
+  const updatedInventory = state.inventory.map((item, idx) =>
+    idx === itemIndex ? { ...item, quantity: Math.max(0, item.quantity - 1) } : { ...item }
+  );
+
+  const grantInventorySupply = (supplyId: 'potion_hp' | 'energy_drink') => {
+    const idx = updatedInventory.findIndex((i) => i.id === supplyId);
+    if (idx !== -1) {
+      updatedInventory[idx] = {
+        ...updatedInventory[idx],
+        quantity: Math.max(0, updatedInventory[idx].quantity) + 1
+      };
+    } else if (supplyId === 'potion_hp') {
+      updatedInventory.push({
+        id: 'potion_hp',
+        name: 'Elixir of Life',
+        type: 'potion',
+        description: 'Restores 50 HP. Essential for recovering from fatigue.',
+        quantity: 1,
+        rarity: 'common',
+        icon: 'HeartPulse',
+        effectValue: 50
+      });
+    } else {
+      updatedInventory.push({
+        id: 'energy_drink',
+        name: 'Elixir of Mana',
+        type: 'energy',
+        description: 'Restores 30 Energy. Replenish your focus capacity.',
+        quantity: 1,
+        rarity: 'common',
+        icon: 'Sparkles',
+        effectValue: 30
+      });
+    }
   };
 
-  const itemType = updatedInventory[itemIndex].type;
   let coinsEarned = 0;
   let xpEarned = 0;
   let rewardItem = '';
-  let rarity = 'common';
+  let rewardDescription = '';
+  let rewardCategory: CrateOpenLoot['rewardCategory'] = 'Coins';
+  const rarity: SupplyCrateRarity = crateDef.rarity;
+  let rewardRarity: SupplyCrateRarity = crateDef.rarity;
   let droppedFrameId: string | undefined;
+  let droppedTitle: string | undefined;
 
-  if (itemType === 'crate_common' || itemType === ('crate_common' as any)) {
-    coinsEarned = Math.floor(Math.random() * 80) + 40;
-    xpEarned = Math.floor(Math.random() * 40) + 20;
-    rarity = 'common';
-    rewardItem = 'Tactical Field Rations';
-  } else if (itemType === 'chest_rare') {
-    coinsEarned = Math.floor(Math.random() * 200) + 100;
-    xpEarned = Math.floor(Math.random() * 100) + 50;
-    rarity = 'rare';
-    // 35% chance to drop Neon Blue frame, otherwise potion
-    if (Math.random() < 0.35 && !state.character.unlockedFrames?.includes('frame_cyber_blue')) {
-      rewardItem = 'Neon Blue Sentry (Profile Frame)';
-      droppedFrameId = 'frame_cyber_blue';
-    } else if (Math.random() < 0.5) {
-      rewardItem = 'Elixir of Life (Potion)';
-      const potIdx = updatedInventory.findIndex(i => i.id === 'potion_hp');
-      if (potIdx !== -1) updatedInventory[potIdx].quantity += 1;
-    }
-  } else if (itemType === 'chest_epic') {
-    coinsEarned = Math.floor(Math.random() * 500) + 300;
-    xpEarned = Math.floor(Math.random() * 250) + 100;
-    rarity = 'epic';
-    // 30% chance to drop Crimson Knight frame
-    if (Math.random() < 0.3 && !state.character.unlockedFrames?.includes('frame_crimson_knight')) {
-      rewardItem = 'Crimson Knight (Profile Frame)';
-      droppedFrameId = 'frame_crimson_knight';
+  const ownedFrames = Array.isArray(state.character.unlockedFrames)
+    ? state.character.unlockedFrames
+    : ['frame_default'];
+  const ownedTitles = Array.isArray(state.character.titles)
+    ? state.character.titles
+    : [];
+
+  if (resolvedCrateId === 'crate_common') {
+    coinsEarned = Math.floor(Math.random() * 81) + 40; // 40..120
+    xpEarned = Math.floor(Math.random() * 41) + 20; // 20..60
+    rewardCategory = 'Recovery Supply';
+    rewardRarity = 'common';
+
+    if (Math.random() < 0.55) {
+      grantInventorySupply('potion_hp');
+      rewardItem = 'Elixir of Life (+1 HP Potion)';
+      rewardDescription = 'Added 1 HP Recovery Potion (+50 HP) directly to Field Supplies.';
     } else {
-      // Unlocks a random Title or high-tier cosmetic
-      const epicTitles = ['Knight Sentry', 'Dungeon Raider', 'White Flame Lord'];
-      rewardItem = epicTitles[Math.floor(Math.random() * epicTitles.length)] + ' (Title)';
+      grantInventorySupply('energy_drink');
+      rewardItem = 'Elixir of Mana (+1 Energy Surge)';
+      rewardDescription = 'Added 1 Energy Surge (+30 Energy) directly to Field Supplies.';
     }
-  } else if (itemType === 'chest_legendary') {
-    coinsEarned = Math.floor(Math.random() * 1500) + 800;
-    xpEarned = Math.floor(Math.random() * 600) + 300;
-    rarity = 'legendary';
-    rewardItem = 'Monarch Void Aura (Frame & Title)';
-    droppedFrameId = 'frame_legendary';
+  } else if (resolvedCrateId === 'chest_rare') {
+    coinsEarned = Math.floor(Math.random() * 201) + 100; // 100..300
+    xpEarned = Math.floor(Math.random() * 101) + 50; // 50..150
+
+    const rareFramePool = [
+      {
+        id: 'frame_emerald',
+        label: 'Tactical Steel',
+        desc: 'Unlocked the Tactical Steel Identity Frame. Ready to equip in Identity Frames.'
+      },
+      {
+        id: 'frame_cyber_blue',
+        label: 'Tungsten Sentry',
+        desc: 'Unlocked the Tungsten Sentry Identity Frame. Ready to equip in Identity Frames.'
+      }
+    ].filter((f) => !ownedFrames.includes(f.id));
+
+    if (rareFramePool.length > 0 && Math.random() < 0.45) {
+      const picked = rareFramePool[Math.floor(Math.random() * rareFramePool.length)];
+      rewardItem = picked.label;
+      rewardDescription = picked.desc;
+      rewardCategory = 'Identity Frame';
+      rewardRarity = 'rare';
+      droppedFrameId = picked.id;
+    } else if (Math.random() < 0.55) {
+      grantInventorySupply('potion_hp');
+      rewardItem = 'Elixir of Life (+1 HP Potion)';
+      rewardDescription = 'Added 1 HP Recovery Potion (+50 HP) directly to Field Supplies.';
+      rewardCategory = 'Recovery Supply';
+      rewardRarity = 'common';
+    } else {
+      coinsEarned += 75;
+      rewardItem = 'Tactical Coin Reserve (+75 Bonus Coins)';
+      rewardDescription = 'Extra operational coin disbursement added directly to your balance.';
+      rewardCategory = 'Coins';
+      rewardRarity = 'rare';
+    }
+  } else if (resolvedCrateId === 'chest_epic') {
+    coinsEarned = Math.floor(Math.random() * 501) + 300; // 300..800
+    xpEarned = Math.floor(Math.random() * 251) + 100; // 100..350
+
+    const unownedEpicTitles = ['Knight Sentry', 'Dungeon Raider', 'White Flame Lord'].filter(
+      (t) => !ownedTitles.includes(t)
+    );
+
+    if (!ownedFrames.includes('frame_crimson_knight') && Math.random() < 0.4) {
+      rewardItem = 'Crimson Vanguard';
+      rewardDescription = 'Unlocked the Crimson Vanguard Epic Identity Frame. Ready to equip immediately.';
+      rewardCategory = 'Identity Frame';
+      rewardRarity = 'epic';
+      droppedFrameId = 'frame_crimson_knight';
+    } else if (unownedEpicTitles.length > 0) {
+      const pickedTitle = unownedEpicTitles[Math.floor(Math.random() * unownedEpicTitles.length)];
+      droppedTitle = pickedTitle;
+      rewardItem = pickedTitle;
+      rewardDescription = `Unlocked permanent operative title "${pickedTitle}" in Supplies & Titles.`;
+      rewardCategory = 'Exclusive Title';
+      rewardRarity = 'epic';
+    } else {
+      coinsEarned += 200;
+      rewardItem = 'Command Coin Reserve (+200 Bonus Coins)';
+      rewardDescription = 'All Senior Command cosmetics already owned — bonus operational coins granted instead.';
+      rewardCategory = 'Coins';
+      rewardRarity = 'epic';
+    }
+  } else if (resolvedCrateId === 'chest_legendary') {
+    coinsEarned = Math.floor(Math.random() * 1501) + 800; // 800..2300
+    xpEarned = Math.floor(Math.random() * 601) + 300; // 300..900
+
+    const hasSovereignTitle = ownedTitles.includes('Shadow Monarch Legacy');
+    if (!hasSovereignTitle) {
+      droppedTitle = 'Shadow Monarch Legacy';
+    }
+
+    if (!ownedFrames.includes('frame_legendary')) {
+      droppedFrameId = 'frame_legendary';
+      rewardItem = droppedTitle ? 'Sovereign Noir + Shadow Monarch Legacy' : 'Sovereign Noir';
+      rewardDescription = droppedTitle
+        ? 'Unlocked the Sovereign Noir Legendary Identity Frame and permanent Shadow Monarch Legacy title.'
+        : 'Unlocked the Sovereign Noir Legendary Identity Frame. Ready to equip immediately.';
+      rewardCategory = 'Identity Frame';
+      rewardRarity = 'legendary';
+    } else if (droppedTitle) {
+      coinsEarned += 500;
+      rewardItem = 'Shadow Monarch Legacy (+500 Bonus Coins)';
+      rewardDescription = 'Unlocked the permanent Shadow Monarch Legacy title plus Sovereign Reserve bonus coins.';
+      rewardCategory = 'Exclusive Title';
+      rewardRarity = 'legendary';
+    } else {
+      coinsEarned += 500;
+      rewardItem = 'Sovereign Tribute Reserve (+500 Bonus Coins)';
+      rewardDescription = 'Sovereign cosmetics already owned — bonus treasury reserve disbursed with zero duplicates.';
+      rewardCategory = 'Coins';
+      rewardRarity = 'legendary';
+    }
   }
 
   let nextState: AppState = {
@@ -975,60 +1152,97 @@ export function openChest(
     inventory: updatedInventory
   };
 
-  // Add coins & frames
+  // Apply coins, frames, and titles with strict deduplication
   if (nextState.character) {
     const updatedChar = { ...nextState.character };
     updatedChar.coins += coinsEarned;
 
-    // Unlocked frames list
-    const frames = [...(updatedChar.unlockedFrames || ['frame_default'])];
-    if (droppedFrameId && !frames.includes(droppedFrameId)) {
-      frames.push(droppedFrameId);
+    const frameSet = new Set<string>(['frame_default', ...(updatedChar.unlockedFrames || [])]);
+    if (droppedFrameId) {
+      frameSet.add(droppedFrameId);
     }
-    updatedChar.unlockedFrames = frames;
+    updatedChar.unlockedFrames = Array.from(frameSet);
 
-    // Add unlocked titles
-    if (itemType === 'chest_legendary') {
-      if (!updatedChar.titles.includes('Shadow Monarch Legacy')) {
-        updatedChar.titles.push('Shadow Monarch Legacy');
-      }
-    } else if (itemType === 'chest_epic' && rewardItem.includes('(Title)')) {
-      const cleanTitle = rewardItem.replace(' (Title)', '');
-      if (!updatedChar.titles.includes(cleanTitle)) {
-        updatedChar.titles.push(cleanTitle);
-      }
+    const titleSet = new Set<string>(updatedChar.titles || []);
+    if (droppedTitle) {
+      titleSet.add(droppedTitle);
     }
+    updatedChar.titles = Array.from(titleSet);
 
     nextState.character = updatedChar;
   }
 
-  // Add XP
+  // Apply XP
   const xpRes = addXp(nextState, xpEarned, 'General');
   nextState = xpRes.newState;
 
-  // Evaluate fragment discovery (e.g. #24 Crate Infiltrator, #57 Monarch's Relic Crate)
+  // Evaluate fragment discovery immutably (#24 Crate Infiltrator, #57 Monarch's Relic Crate)
   const todayStr = getTodayDateString();
-  const fragments = nextState.systemFragments ? [...nextState.systemFragments] : [...INITIAL_SYSTEM_FRAGMENTS];
-  
-  // Fragment 24: Crate Infiltrator
-  const frag24 = fragments.find(f => f.number === 24);
-  if (frag24 && frag24.discoveryDate === null) {
-    frag24.discoveryDate = todayStr;
-  }
-  // Fragment 57: Monarch's Relic Crate (epic/legendary)
-  if (itemType === 'chest_epic' || itemType === 'chest_legendary') {
-    const frag57 = fragments.find(f => f.number === 57);
-    if (frag57 && frag57.discoveryDate === null) {
-      frag57.discoveryDate = todayStr;
-    }
-  }
-  nextState.systemFragments = fragments;
+  const baseFragments = Array.isArray(nextState.systemFragments) && nextState.systemFragments.length > 0
+    ? nextState.systemFragments
+    : INITIAL_SYSTEM_FRAGMENTS;
 
-  playSound('achievement', state.settings.soundEnabled);
+  let discoveredFrag24: SystemFragment | undefined;
+  let discoveredFrag57: SystemFragment | undefined;
+
+  const updatedFragments = baseFragments.map((frag) => {
+    if (frag.number === 24 && frag.discoveryDate === null) {
+      const unlocked = { ...frag, discoveryDate: todayStr };
+      discoveredFrag24 = unlocked;
+      return unlocked;
+    }
+    if (
+      frag.number === 57 &&
+      frag.discoveryDate === null &&
+      (resolvedCrateId === 'chest_epic' || resolvedCrateId === 'chest_legendary')
+    ) {
+      const unlocked = { ...frag, discoveryDate: todayStr };
+      discoveredFrag57 = unlocked;
+      return unlocked;
+    }
+    return frag;
+  });
+
+  nextState.systemFragments = updatedFragments;
+  const newlyDiscoveredFragment = discoveredFrag57 || discoveredFrag24;
+
+  const openedAt = new Date().toISOString();
+  const historyRecord: CrateOpeningRecord = {
+    id: `open_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    crateId: resolvedCrateId,
+    crateName: crateDef.name,
+    crateRarity: crateDef.rarity,
+    openedAt,
+    coins: coinsEarned,
+    xp: xpEarned,
+    rewardItem: rewardItem || undefined,
+    rewardRarity,
+    frameId: droppedFrameId,
+    title: droppedTitle,
+    fragmentNumber: newlyDiscoveredFragment?.number,
+    fragmentName: newlyDiscoveredFragment?.name
+  };
+
+  const prevHistory = Array.isArray(nextState.crateHistory) ? nextState.crateHistory : [];
+  nextState.crateHistory = [historyRecord, ...prevHistory].slice(0, 100);
 
   return {
     success: true,
-    loot: { coins: coinsEarned, xp: xpEarned, rewardItem: rewardItem || undefined, rarity, frameId: droppedFrameId },
+    loot: {
+      crateId: resolvedCrateId,
+      crateName: crateDef.name,
+      coins: coinsEarned,
+      xp: xpEarned,
+      rewardItem: rewardItem || undefined,
+      rewardDescription,
+      rewardCategory,
+      rarity,
+      rewardRarity,
+      frameId: droppedFrameId,
+      title: droppedTitle,
+      fragment: newlyDiscoveredFragment,
+      record: historyRecord
+    },
     newState: nextState
   };
 }
@@ -1124,17 +1338,34 @@ export function updateBossTaskProgress(
     }
     updatedChar.coins += updatedBoss.rewardCoins;
     
-    // Add Chest reward to inventory
-    const updatedInventory = [...nextState.inventory];
-    const legendaryChestIdx = updatedInventory.findIndex(i => i.id === 'chest_legendary');
-    if (legendaryChestIdx !== -1) {
-      updatedInventory[legendaryChestIdx].quantity += 1;
-    }
+    // Add Chest reward to inventory immutably and record boss claimKey to prevent duplicate claiming
+    const bossClaimKey = `legendary_boss_${state.bossBattle.weekStartDate || getTodayDateString().slice(0, 7)}`;
+    const existingClaims = Array.isArray(nextState.crateClaims) ? nextState.crateClaims : [];
+    const alreadyClaimedBoss = existingClaims.some((c) => c.claimKey === bossClaimKey);
+
+    const updatedInventory = nextState.inventory.map((item) =>
+      item.id === 'chest_legendary' && !alreadyClaimedBoss
+        ? { ...item, quantity: item.quantity + 1 }
+        : item
+    );
+
+    const nextClaims = alreadyClaimedBoss
+      ? existingClaims
+      : [
+          ...existingClaims,
+          {
+            claimKey: bossClaimKey,
+            crateId: 'chest_legendary' as SupplyCrateId,
+            sourceLabel: 'Weekly Boss Defeat',
+            claimedAt: new Date().toISOString()
+          }
+        ];
 
     nextState = {
       ...nextState,
       character: updatedChar,
-      inventory: updatedInventory
+      inventory: updatedInventory,
+      crateClaims: nextClaims
     };
 
     // Apply XP reward
@@ -1220,16 +1451,24 @@ export function archiveDay(state: AppState, dateStr: string): DailyLifeArchive {
 // Reset daily quests on date change and calculate streak penalties
 export function checkInDaily(state: AppState): { streakBroken: boolean; newState: AppState } {
   const today = getTodayDateString();
-  const lastActive = state.streak.lastActiveDate;
+  const safeStreak = state.streak || {
+    currentStreak: 0,
+    longestStreak: 0,
+    weeklyStreak: 0,
+    monthlyStreak: 0
+  };
+  const safeQuests = Array.isArray(state.quests) ? state.quests : [];
+  const lastActive = safeStreak.lastActiveDate;
 
   if (lastActive === today) {
     // Already checked in today, but let's make sure we filter out past quests and generate today's if missing
-    const todayQuests = (state.quests || []).filter(q => q.date === today);
+    const todayQuests = safeQuests.filter(q => q.date === today);
     if (todayQuests.length > 0) {
       return { 
         streakBroken: false, 
         newState: {
           ...state,
+          streak: safeStreak,
           quests: todayQuests
         } 
       };
@@ -1240,6 +1479,7 @@ export function checkInDaily(state: AppState): { streakBroken: boolean; newState
         streakBroken: false,
         newState: {
           ...state,
+          streak: safeStreak,
           quests: newQuests
         }
       };
@@ -1247,7 +1487,7 @@ export function checkInDaily(state: AppState): { streakBroken: boolean; newState
   }
 
   let streakBroken = false;
-  const updatedStreak = { ...state.streak };
+  const updatedStreak = { ...safeStreak };
 
   if (lastActive) {
     const lastDate = new Date(lastActive);
@@ -1259,7 +1499,7 @@ export function checkInDaily(state: AppState): { streakBroken: boolean; newState
       // Streak broken!
       updatedStreak.currentStreak = 0;
       streakBroken = true;
-      playSound('failure', state.settings.soundEnabled);
+      playSound('failure', state.settings?.soundEnabled ?? true);
     }
   }
 

@@ -6,7 +6,6 @@ import {
   Copy,
   Share2,
   X,
-  ExternalLink,
   ShieldCheck,
   Zap,
   Layers
@@ -23,17 +22,16 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'compact',
   soundEnabled = true
 }) => {
-  const { isInstallable, isInstalled, isAndroid, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, install } = usePWAInstall();
   const [showModal, setShowModal] = useState(false);
   const [justInstalled, setJustInstalled] = useState(false);
 
-  // If already installed in standalone mode
   if (isInstalled || justInstalled) {
     if (variant === 'settings') {
       return (
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-emerald-400 text-xs font-mono">
-          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span>INSTALLED AS ANDROID APP</span>
+        <div className="flex items-center gap-2.5 px-4 py-3 rounded-[2px] bg-[#121216] border border-[#24242C] text-zinc-200 text-xs font-display">
+          <CheckCircle2 className="w-4 h-4 text-red-500 shrink-0" />
+          <span>Installed as Standalone Android App</span>
         </div>
       );
     }
@@ -45,12 +43,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     if (isInstallable) {
       const success = await install();
       if (success) {
-        playSound('reward', soundEnabled);
+        playSound('missionComplete', soundEnabled);
         setJustInstalled(true);
         return;
       }
     }
-    // If not directly installable via prompt (or prompt declined), show the guide modal
     setShowModal(true);
   };
 
@@ -60,18 +57,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           id="pwa-install-sidebar-btn"
           onClick={handleClick}
-          className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-mono font-medium transition-all bg-gradient-to-r from-cyan-950/40 to-blue-950/40 border border-cyan-500/30 text-cyan-300 hover:border-cyan-400 hover:text-cyan-200 hover:shadow-[0_0_15px_rgba(0,229,255,0.15)] group cursor-pointer"
+          className="w-full flex items-center justify-between px-3 py-2.5 rounded-[2px] text-xs transition-colors bg-[#121216] hover:bg-[#19191F] border border-[#24242C] hover:border-red-600/60 text-zinc-200 group cursor-pointer"
         >
-          <div className="flex items-center gap-2.5">
-            <div className="w-6 h-6 rounded bg-cyan-500/20 flex items-center justify-center border border-cyan-500/30 group-hover:scale-105 transition-transform">
-              <Smartphone className="w-3.5 h-3.5 text-cyan-400" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-center justify-center shrink-0">
+              <Smartphone className="w-3.5 h-3.5 text-red-500" />
             </div>
-            <div className="text-left">
-              <span className="block font-bold leading-tight">Install on Android</span>
-              <span className="block text-[9px] text-zinc-400">PWA Native App</span>
+            <div className="text-left min-w-0">
+              <span className="block font-display text-[11px] text-white leading-tight truncate">Install App</span>
+              <span className="block text-[10px] text-zinc-500 truncate">Standalone PWA</span>
             </div>
           </div>
-          <Download className="w-3.5 h-3.5 text-cyan-400 group-hover:translate-y-0.5 transition-transform" />
+          <Download className="w-3.5 h-3.5 text-zinc-400 group-hover:text-red-500 transition-colors shrink-0" />
         </button>
 
         {showModal && (
@@ -90,32 +87,29 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   if (variant === 'settings') {
     return (
       <>
-        <div className="p-4 rounded-xl bg-[#0d1522] border border-cyan-500/20 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
-                <Smartphone className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="text-sm font-bold text-zinc-100 font-mono tracking-tight flex items-center gap-2">
-                  Android Installation
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                    Standalone
-                  </span>
-                </h4>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Install this app on your Android device for fullscreen immersion, zero browser bars, and offline access.
-                </p>
-              </div>
+        <div className="p-5 rounded-[2px] bg-[#121216] border border-[#24242C] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-10 h-10 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-center justify-center text-red-500 shrink-0">
+              <Smartphone className="w-5 h-5" />
             </div>
-            <button
-              onClick={handleClick}
-              className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-mono font-bold flex items-center gap-2 transition-all shadow-[0_0_15px_rgba(0,229,255,0.3)] shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {isInstallable ? 'Install App' : 'Guide & Install'}
-            </button>
+            <div>
+              <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                <span className="font-display text-sm text-white">Android Installation</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-400">Standalone Mode</span>
+              </div>
+              <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                Install ARISE directly on your device for fullscreen operation and offline persistence.
+              </p>
+            </div>
           </div>
+          <button
+            onClick={handleClick}
+            className="px-4 py-2.5 rounded-[2px] bg-red-600 hover:bg-red-500 text-white text-xs font-display flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{isInstallable ? 'Install App' : 'Install Guide'}</span>
+          </button>
         </div>
 
         {showModal && (
@@ -131,17 +125,16 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     );
   }
 
-  // Compact header button
   return (
     <>
       <button
         id="pwa-install-header-btn"
         onClick={handleClick}
-        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 hover:text-cyan-200 text-[11px] font-mono font-semibold transition-all cursor-pointer shadow-[0_0_10px_rgba(0,229,255,0.1)]"
-        title="Install Solo Leveling RPG on Android"
+        className="flex items-center gap-1.5 px-2.5 min-h-[36px] rounded-[2px] bg-[#121216] hover:bg-[#19191F] border border-[#24242C] hover:border-red-600/60 text-zinc-200 text-[11px] font-display transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        title="Install ARISE App"
       >
-        <Smartphone className="w-3.5 h-3.5 text-cyan-400" />
-        <span>Install App</span>
+        <Smartphone className="w-3.5 h-3.5 text-red-500" />
+        <span>Install</span>
       </button>
 
       {showModal && (
@@ -158,11 +151,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 };
 
 export const PWAInstallBanner: React.FC<{ soundEnabled?: boolean }> = ({ soundEnabled = true }) => {
-  const { isInstallable, isInstalled, isAndroid, install } = usePWAInstall();
+  const { isInstallable, isInstalled, install } = usePWAInstall();
   const [dismissed, setDismissed] = useState(false);
   const [showModal, setShowModal] = useState(false);
 
-  // Suppress if already installed or dismissed this session
   if (isInstalled || dismissed) return null;
 
   const handleInstallClick = async () => {
@@ -170,7 +162,7 @@ export const PWAInstallBanner: React.FC<{ soundEnabled?: boolean }> = ({ soundEn
     if (isInstallable) {
       const success = await install();
       if (success) {
-        playSound('reward', soundEnabled);
+        playSound('missionComplete', soundEnabled);
         setDismissed(true);
         return;
       }
@@ -182,48 +174,47 @@ export const PWAInstallBanner: React.FC<{ soundEnabled?: boolean }> = ({ soundEn
     <>
       <div
         id="pwa-install-floating-banner"
-        className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:max-w-md z-40 bg-[#0d1624]/95 border border-cyan-500/40 rounded-xl p-3.5 shadow-[0_10px_35px_rgba(0,0,0,0.8),0_0_20px_rgba(0,229,255,0.15)] backdrop-blur-md transition-all animate-in fade-in slide-in-from-bottom-4 duration-300"
+        className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:max-w-sm z-40 bg-[#121216] border border-[#383844] rounded-[2px] p-4 shadow-[0_12px_32px_rgba(0,0,0,0.85)]"
       >
         <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-cyan-500/20 to-blue-600/20 border border-cyan-500/40 flex items-center justify-center shrink-0 shadow-[0_0_10px_rgba(0,229,255,0.2)]">
-            <Smartphone className="w-4 h-4 text-cyan-400" />
+          <div className="w-9 h-9 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-center justify-center shrink-0">
+            <Smartphone className="w-4 h-4 text-red-500" />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-1">
-              <h4 className="text-xs font-mono font-bold text-zinc-100 uppercase tracking-wider flex items-center gap-1.5">
-                Install on Android
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="font-display text-xs text-white tracking-wide">
+                Install ARISE on Device
               </h4>
               <button
                 onClick={() => {
                   playSound('click', soundEnabled);
                   setDismissed(true);
                 }}
-                className="text-zinc-500 hover:text-zinc-300 p-1 cursor-pointer"
-                title="Dismiss"
+                className="text-zinc-500 hover:text-white p-1 cursor-pointer"
+                aria-label="Dismiss install notice"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-            <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
-              Add the Solo Leveling System directly to your Android home screen for fullscreen gaming & offline support.
+            <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
+              Launch ARISE directly from your home screen with offline support and fullscreen layout.
             </p>
-            <div className="flex items-center gap-2 mt-2.5">
+            <div className="flex items-center gap-2 mt-3">
               <button
                 onClick={handleInstallClick}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-[11px] font-mono font-bold transition-all shadow-[0_0_10px_rgba(0,229,255,0.25)] cursor-pointer"
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-[2px] bg-red-600 hover:bg-red-500 text-white text-[11px] font-display transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3 h-3" />
-                <span>{isInstallable ? 'Install Now' : 'How to Install'}</span>
+                <span>{isInstallable ? 'Install Now' : 'Install Guide'}</span>
               </button>
               <button
                 onClick={() => {
                   playSound('click', soundEnabled);
                   setShowModal(true);
                 }}
-                className="px-2.5 py-1.5 rounded-lg border border-cyan-500/30 text-cyan-400 hover:bg-cyan-500/10 text-[11px] font-mono font-medium transition-colors cursor-pointer"
+                className="px-3 py-2 rounded-[2px] border border-[#24242C] text-zinc-300 hover:text-white hover:bg-[#19191F] text-[11px] font-display transition-colors cursor-pointer"
               >
-                Guide
+                Steps
               </button>
             </div>
           </div>
@@ -269,7 +260,7 @@ export const AndroidInstallModal: React.FC<AndroidInstallModalProps> = ({
     try {
       await navigator.clipboard.writeText(currentUrl);
       setCopied(true);
-      playSound('reward', soundEnabled);
+      playSound('missionComplete', soundEnabled);
       setTimeout(() => setCopied(false), 2500);
     } catch {
       // ignore
@@ -281,8 +272,8 @@ export const AndroidInstallModal: React.FC<AndroidInstallModalProps> = ({
     if (navigator.share) {
       try {
         await navigator.share({
-          title: 'Solo Leveling RPG System',
-          text: 'Turn habits into Hunter attributes with Solo Leveling System!',
+          title: 'ARISE Operating System',
+          text: 'Transform daily objectives into measurable progression.',
           url: currentUrl
         });
       } catch {
@@ -296,47 +287,45 @@ export const AndroidInstallModal: React.FC<AndroidInstallModalProps> = ({
   return (
     <div
       id="android-install-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 animate-fadeIn"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-[#0b121e] border border-cyan-500/40 rounded-2xl p-6 text-zinc-200 shadow-[0_0_40px_rgba(0,229,255,0.15)] space-y-5"
+        className="w-full max-w-md bg-[#121216] border border-[#383844] rounded-[2px] p-6 text-zinc-200 space-y-5 shadow-[0_24px_48px_rgba(0,0,0,0.9)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="flex items-start justify-between border-b border-cyan-500/20 pb-4">
+        <div className="flex items-start justify-between border-b border-[#24242C] pb-4">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#101b2e] border border-cyan-500/40 p-1 flex items-center justify-center shadow-[0_0_15px_rgba(0,229,255,0.2)]">
-              <img src={`${import.meta.env.BASE_URL}pwa-192x192.png`} alt="Solo Leveling Icon" className="w-full h-full object-contain rounded-lg" />
+            <div className="w-10 h-10 rounded-[2px] bg-[#08080A] border border-[#24242C] p-1 flex items-center justify-center shrink-0">
+              <img src={`${import.meta.env.BASE_URL}pwa-192x192.png`} alt="ARISE Icon" className="w-full h-full object-contain" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-mono font-black text-sm tracking-wide text-zinc-100 uppercase">
-                  Solo Leveling RPG
-                </h3>
-                <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
-                  ANDROID PWA
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400 font-mono">System v1.4 • Native App Capability</p>
+              <h3 className="font-display text-sm tracking-wide text-white">
+                ARISE Operating System
+              </h3>
+              <p className="text-[11px] text-zinc-400 mt-0.5">
+                Standalone PWA · Offline Storage
+              </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+            className="p-1.5 rounded-[2px] text-zinc-400 hover:text-white hover:bg-[#19191F] transition-colors cursor-pointer"
+            aria-label="Close installation guide"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Tab switcher */}
-        <div className="flex gap-2 p-1 bg-[#101929] rounded-lg border border-cyan-500/20 text-xs font-mono">
+        <div className="grid grid-cols-2 gap-1 p-1 bg-[#08080A] rounded-[2px] border border-[#24242C] text-xs font-display">
           <button
             onClick={() => setActiveTab('android')}
-            className={`flex-1 py-1.5 rounded-md transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`py-2 rounded-[2px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'android'
-                ? 'bg-cyan-500 text-black font-bold shadow-[0_0_10px_rgba(0,229,255,0.3)]'
-                : 'text-zinc-400 hover:text-zinc-200'
+                ? 'bg-red-600 text-white'
+                : 'text-zinc-400 hover:text-white'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
@@ -344,133 +333,129 @@ export const AndroidInstallModal: React.FC<AndroidInstallModalProps> = ({
           </button>
           <button
             onClick={() => setActiveTab('features')}
-            className={`flex-1 py-1.5 rounded-md transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`py-2 rounded-[2px] transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'features'
-                ? 'bg-cyan-500 text-black font-bold shadow-[0_0_10px_rgba(0,229,255,0.3)]'
-                : 'text-zinc-400 hover:text-zinc-200'
+                ? 'bg-red-600 text-white'
+                : 'text-zinc-400 hover:text-white'
             }`}
           >
             <Zap className="w-3.5 h-3.5" />
-            <span>App Features</span>
+            <span>Capabilities</span>
           </button>
         </div>
 
         {activeTab === 'android' ? (
           <div className="space-y-4">
-            {isInstallable ? (
-              <div className="p-3.5 rounded-xl bg-cyan-950/40 border border-cyan-500/40 space-y-2">
-                <div className="flex items-center gap-2 text-cyan-400 font-mono text-xs font-bold">
+            {isInstallable && (
+              <div className="p-4 rounded-[2px] bg-[#0B0B0E] border border-red-600/40 space-y-2.5">
+                <div className="flex items-center gap-2 text-red-400 font-display text-xs">
                   <Zap className="w-4 h-4" />
-                  <span>Instant Installation Ready</span>
+                  <span>Direct Installation Ready</span>
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  Your browser supports direct installation. Tap below to prompt Android to install the Solo Leveling app icon to your home launcher.
+                  Your browser supports native prompt installation. Install ARISE directly onto your device launcher.
                 </p>
                 <button
                   onClick={onDirectInstall}
-                  className="w-full py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-mono font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-[0_0_20px_rgba(0,229,255,0.4)] cursor-pointer"
+                  className="w-full py-2.5 rounded-[2px] bg-red-600 hover:bg-red-500 text-white text-xs font-display flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Execute Android Install</span>
+                  <span>Install Application</span>
                 </button>
               </div>
-            ) : null}
+            )}
 
-            {/* Android Browser Manual Instructions */}
             <div className="space-y-2.5">
-              <h4 className="text-xs font-mono font-bold text-zinc-300 uppercase tracking-wide flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                <span>How to Install on Android (Chrome / Edge / Brave):</span>
+              <h4 className="text-xs font-display text-zinc-200 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-red-500" />
+                <span>Android Browser Steps</span>
               </h4>
 
-              <div className="space-y-2 text-xs font-mono">
-                <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-[#111c30] border border-cyan-500/10">
-                  <span className="w-5 h-5 rounded bg-cyan-500/20 text-cyan-400 font-bold flex items-center justify-center shrink-0 text-[11px]">
+              <div className="space-y-2 text-xs">
+                <div className="flex items-start gap-3 p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
+                  <span className="w-5 h-5 rounded-[2px] bg-[#19191F] border border-[#383844] text-white font-display flex items-center justify-center shrink-0 text-[11px]">
                     1
                   </span>
                   <div className="text-zinc-300">
-                    Open this app in <strong className="text-cyan-300">Google Chrome</strong> or your preferred Android browser.
+                    Open this workspace in <strong className="text-white">Google Chrome</strong> or your primary Android browser.
                   </div>
                 </div>
 
-                <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-[#111c30] border border-cyan-500/10">
-                  <span className="w-5 h-5 rounded bg-cyan-500/20 text-cyan-400 font-bold flex items-center justify-center shrink-0 text-[11px]">
+                <div className="flex items-start gap-3 p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
+                  <span className="w-5 h-5 rounded-[2px] bg-[#19191F] border border-[#383844] text-white font-display flex items-center justify-center shrink-0 text-[11px]">
                     2
                   </span>
                   <div className="text-zinc-300">
-                    Tap the browser menu <strong className="text-cyan-300">(⋮ 3 dots)</strong> in the top-right corner.
+                    Open the browser menu <strong className="text-white">(⋮)</strong> in the top-right corner.
                   </div>
                 </div>
 
-                <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-[#111c30] border border-cyan-500/10">
-                  <span className="w-5 h-5 rounded bg-cyan-500/20 text-cyan-400 font-bold flex items-center justify-center shrink-0 text-[11px]">
+                <div className="flex items-start gap-3 p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
+                  <span className="w-5 h-5 rounded-[2px] bg-[#19191F] border border-[#383844] text-white font-display flex items-center justify-center shrink-0 text-[11px]">
                     3
                   </span>
                   <div className="text-zinc-300">
-                    Tap <strong className="text-cyan-300">"Install app"</strong> or <strong className="text-cyan-300">"Add to Home screen"</strong> and confirm.
+                    Select <strong className="text-white">Install app</strong> or <strong className="text-white">Add to Home screen</strong> and confirm.
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Quick Share / URL Actions */}
-            <div className="pt-2 border-t border-cyan-500/20 flex gap-2">
+            <div className="pt-3 border-t border-[#24242C] flex gap-2">
               <button
                 onClick={handleShare}
-                className="flex-1 py-2 px-3 rounded-lg bg-[#101b2e] hover:bg-[#162540] border border-cyan-500/30 text-cyan-300 text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all cursor-pointer"
+                className="flex-1 py-2 px-3 rounded-[2px] bg-[#19191F] hover:bg-[#22222A] border border-[#383844] text-zinc-200 text-xs font-display flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Share2 className="w-3.5 h-3.5" />
-                <span>Share App</span>
+                <span>Share</span>
               </button>
               <button
                 onClick={handleCopy}
-                className="flex-1 py-2 px-3 rounded-lg bg-[#101b2e] hover:bg-[#162540] border border-cyan-500/30 text-cyan-300 text-xs font-mono font-medium flex items-center justify-center gap-2 transition-all cursor-pointer"
+                className="flex-1 py-2 px-3 rounded-[2px] bg-[#19191F] hover:bg-[#22222A] border border-[#383844] text-zinc-200 text-xs font-display flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                {copied ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Link Copied!' : 'Copy Link'}</span>
+                {copied ? <CheckCircle2 className="w-3.5 h-3.5 text-red-500" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'Copied' : 'Copy URL'}</span>
               </button>
             </div>
           </div>
         ) : (
-          /* Feature benefits */
           <div className="space-y-3 text-xs">
-            <div className="p-3 rounded-xl bg-[#111c30] border border-cyan-500/15 space-y-1">
-              <div className="font-mono font-bold text-cyan-300 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                <span>Standalone Fullscreen HUD</span>
+            <div className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] space-y-1">
+              <div className="font-display text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-red-500" />
+                <span>Standalone Viewport</span>
               </div>
-              <p className="text-zinc-400 text-[11px] leading-relaxed">
-                Renders like a dedicated Android native application without browser URL address bars, tab switchers, or navigation distractions.
+              <p className="text-zinc-400 leading-relaxed">
+                Runs as an isolated full-screen utility without browser bars or tab distractions.
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-[#111c30] border border-cyan-500/15 space-y-1">
-              <div className="font-mono font-bold text-cyan-300 flex items-center gap-2">
-                <Zap className="w-4 h-4 text-cyan-400" />
-                <span>Offline Cache & Persistence</span>
+            <div className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] space-y-1">
+              <div className="font-display text-white flex items-center gap-2">
+                <Zap className="w-4 h-4 text-red-500" />
+                <span>Offline Persistence</span>
               </div>
-              <p className="text-zinc-400 text-[11px] leading-relaxed">
-                Service workers precache critical assets and fonts. Quests, stats, inventory, and streaks function seamlessly even without cellular data.
+              <p className="text-zinc-400 leading-relaxed">
+                Cached assets ensure quests, attribute tracking, and session timers remain available offline.
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-[#111c30] border border-cyan-500/15 space-y-1">
-              <div className="font-mono font-bold text-cyan-300 flex items-center gap-2">
-                <Smartphone className="w-4 h-4 text-cyan-400" />
-                <span>Instant Android Launcher Icon</span>
+            <div className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] space-y-1">
+              <div className="font-display text-white flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-red-500" />
+                <span>Adaptive Launcher Icon</span>
               </div>
-              <p className="text-zinc-400 text-[11px] leading-relaxed">
-                Equipped with maskable adaptive icons that fit perfectly into Samsung OneUI, Pixel launcher, and third-party Android icon packs.
+              <p className="text-zinc-400 leading-relaxed">
+                Configured with maskable Android icons for clean integration on modern home launchers.
               </p>
             </div>
           </div>
         )}
 
-        {/* Footer */}
-        <div className="flex justify-end">
+        <div className="flex justify-end pt-1">
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-mono cursor-pointer transition-colors"
+            className="px-4 py-2 rounded-[2px] bg-[#19191F] hover:bg-[#22222A] border border-[#24242C] text-zinc-200 text-xs font-display cursor-pointer transition-colors"
           >
             Close
           </button>

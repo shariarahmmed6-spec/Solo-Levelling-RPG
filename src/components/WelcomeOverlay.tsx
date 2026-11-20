@@ -16,17 +16,14 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   const [stage, setStage] = useState<'entering' | 'visible' | 'exiting' | 'gone'>('entering');
 
   useEffect(() => {
-    // 1. Fade in smoothly (0 - 200ms)
     const enterTimer = setTimeout(() => {
       setStage('visible');
     }, 50);
 
-    // 2. Stay visible for 1.5 seconds, then begin exit fade (1550ms)
     const exitTimer = setTimeout(() => {
       setStage('exiting');
     }, 1600);
 
-    // 3. Fully dismiss after fade out (1600ms + 350ms = 1950ms)
     const doneTimer = setTimeout(() => {
       setStage('gone');
       if (onDismiss) onDismiss();
@@ -41,20 +38,13 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
 
   if (stage === 'gone') return null;
 
-  // Exact Dynamic Greeting formatting from specifications:
-  // First Day / Just Unlocked:
-  //   Welcome, {UserName}.
-  //   Mission Day 1 begins now. (or Mission Day {X} begins now.)
-  // Returning Users (after day 1):
-  //   Welcome back, {UserName}.
-  //   Mission Day {X}.
   const title = isFirstDayOrUnlock
     ? `Welcome, ${userName}.`
     : `Welcome back, ${userName}.`;
 
   const subtitle = isFirstDayOrUnlock
     ? `Mission Day ${missionDay} begins now.`
-    : `Mission Day ${missionDay}.`;
+    : `Mission Day ${missionDay}`;
 
   const isFadingOut = stage === 'exiting';
   const isEntering = stage === 'entering';
@@ -62,33 +52,30 @@ export const WelcomeOverlay: React.FC<WelcomeOverlayProps> = ({
   return (
     <div
       id="arise-welcome-overlay"
-      className={`fixed top-12 sm:top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-all duration-300 ease-out select-none ${
+      className={`fixed top-14 sm:top-6 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-all duration-200 ease-out select-none ${
         isEntering
-          ? 'opacity-0 -translate-y-2 scale-95'
+          ? 'opacity-0 -translate-y-2'
           : isFadingOut
-          ? 'opacity-0 -translate-y-1 scale-98 transition-all duration-350 ease-in'
-          : 'opacity-100 translate-y-0 scale-100'
+          ? 'opacity-0 -translate-y-1'
+          : 'opacity-100 translate-y-0'
       }`}
     >
-      <div className="relative bg-[#09111f]/95 border border-cyan-400/40 rounded-xl px-5 py-3 shadow-[0_0_35px_rgba(0,229,255,0.22),inset_0_0_15px_rgba(0,229,255,0.06)] backdrop-blur-md flex items-center gap-3.5 max-w-sm sm:max-w-md">
-        {/* Subtle scanline texture */}
-        <div className="absolute inset-0 bg-[linear-gradient(rgba(0,229,255,0.04)_1px,transparent_1px)] bg-[size:100%_3px] rounded-xl pointer-events-none" />
-
-        {/* Soft Tactical Status Dot */}
-        <div className="relative flex items-center justify-center shrink-0">
-          <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_#00e5ff] animate-pulse" />
-          <div className="absolute w-5 h-5 rounded-full border border-cyan-400/30 animate-ping" />
+      <div className="bg-[#121216] border border-[#383844] rounded-[2px] px-5 py-3 flex items-center gap-4 max-w-sm sm:max-w-md shadow-[0_12px_32px_rgba(0,0,0,0.85)]">
+        {/* Controlled red architectural signal mark */}
+        <div className="w-6 h-6 bg-[#08080A] border border-red-600/50 flex items-center justify-center shrink-0">
+          <svg viewBox="0 0 16 16" className="w-3.5 h-3.5 text-red-500" fill="none">
+            <path d="M8 2L14 13H2L8 2Z" stroke="currentColor" strokeWidth="1.5" />
+            <rect x="7" y="7" width="2" height="3" fill="currentColor" />
+          </svg>
         </div>
 
-        {/* Thin divider */}
-        <div className="w-px h-7 bg-cyan-500/25 shrink-0" />
+        <div className="w-px h-7 bg-[#24242C] shrink-0" />
 
-        {/* Greeting Content */}
-        <div className="space-y-0.5 text-left font-mono">
-          <h2 className="text-xs sm:text-sm font-bold text-white tracking-wide leading-tight">
+        <div className="space-y-0.5 text-left">
+          <h2 className="font-display text-xs sm:text-sm text-white tracking-wide leading-tight">
             {title}
           </h2>
-          <p className="text-[11px] sm:text-xs text-cyan-300/90 tracking-wider">
+          <p className="text-[11px] font-display text-red-400 tracking-wider tabular-nums">
             {subtitle}
           </p>
         </div>

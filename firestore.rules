@@ -1,0 +1,247 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Common security helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isGuildMember(guildId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid));
+    }
+
+    function isGuildOwner(guildId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/guilds/$(guildId)) &&
+        get(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid;
+    }
+
+    function isGuildOfficerOrOwner(guildId) {
+      return isSignedIn() && (
+        isGuildOwner(guildId) ||
+        (exists(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)).data.role in ['owner', 'officer'])
+      );
+    }
+
+    // Connection health check ping for SDK initialization test
+    match /test/connection {
+      allow read: if true;
+    }
+
+    // User profile and cloud-save document
+    match /users/{userId} {
+      allow read, write: if isOwner(userId) && isValidId(userId);
+
+      // Versioned recovery snapshots subcollection
+      match /backups/{backupId} {
+        allow read, write: if isOwner(userId) && isValidId(backupId);
+      }
+    }
+
+    // Verified Founder Collection Cohort 001 allocation ledger (immutable once granted)
+    match /founder_allocations/{userId} {
+      allow read: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        request.auth.token.email_verified == true &&
+        request.resource.data.keys().hasOnly(['userId', 'cohort', 'frameId', 'claimedAt']) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.cohort == 'COHORT_001' &&
+        request.resource.data.frameId == 'frame_founder' &&
+        request.resource.data.claimedAt is string;
+      allow update, delete: if false;
+    }
+
+    // Direct User-to-Guild index pointer
+    match /user_guild_indexes/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(userId) && (
+        isOwner(userId) ||
+        (request.resource.data.guildId is string && isGuildOfficerOrOwner(request.resource.data.guildId))
+      );
+      allow update: if isSignedIn() && isValidId(userId) && (
+        isOwner(userId) ||
+        (resource.data.guildId is string && isGuildOfficerOrOwner(resource.data.guildId))
+      );
+      allow delete: if isSignedIn() && isValidId(userId) && (
+        isOwner(userId) ||
+        (resource.data.guildId is string && isGuildOfficerOrOwner(resource.data.guildId))
+      );
+    }
+
+    // Global invitation lookup index
+    match /guild_invites/{inviteCode} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(inviteCode) &&
+        request.resource.data.guildId is string &&
+        isGuildOfficerOrOwner(request.resource.data.guildId);
+      allow update: if isSignedIn() && isValidId(inviteCode) && (
+        isGuildOfficerOrOwner(resource.data.guildId) ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'status'])
+      );
+      allow delete: if isSignedIn() && isValidId(inviteCode) && isGuildOfficerOrOwner(resource.data.guildId);
+    }
+
+    // Name and Code uniqueness registry
+    match /guild_names/{nameKey} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidId(nameKey) &&
+        request.resource.data.ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(nameKey) && (
+        resource.data.ownerId == request.auth.uid ||
+        (resource.data.guildId is string && isGuildOwner(resource.data.guildId))
+      );
+      allow delete: if isSignedIn() && isValidId(nameKey) && (
+        resource == null ||
+        resource.data.ownerId == request.auth.uid ||
+        (resource.data.guildId is string && isGuildOwner(resource.data.guildId))
+      );
+    }
+
+    match /guild_codes/{codeKey} {
+      allow read: if true;
+      allow create: if isSignedIn() && isValidId(codeKey) &&
+        request.resource.data.ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(codeKey) && (
+        resource.data.ownerId == request.auth.uid ||
+        (resource.data.guildId is string && isGuildOwner(resource.data.guildId))
+      );
+      allow delete: if isSignedIn() && isValidId(codeKey) && (
+        resource == null ||
+        resource.data.ownerId == request.auth.uid ||
+        (resource.data.guildId is string && isGuildOwner(resource.data.guildId))
+      );
+    }
+
+    // Guilds collection
+    match /guilds/{guildId} {
+      // Allow reading public guilds or any guild for signed-in checks (handles missing docs safely)
+      allow get: if isSignedIn() || (resource != null && resource.data.visibility == 'public');
+      allow list: if resource.data.visibility == 'public';
+
+      // Creation: must be signed in, ownerId must be caller UID, memberCount must start at 1, valid name & code
+      allow create: if isSignedIn() && isValidId(guildId) &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.memberCount == 1 &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() >= 3 &&
+        request.resource.data.name.size() <= 30 &&
+        request.resource.data.code is string &&
+        request.resource.data.code.size() >= 3 &&
+        request.resource.data.code.size() <= 8;
+
+      // Update: Owner can update settings/ownership, officers can manage non-owner fields,
+      // members can sync XP/mission pointers, joining users can increment memberCount within capacity
+      allow update: if isSignedIn() && (
+        isGuildOwner(guildId) ||
+        (isGuildOfficerOrOwner(guildId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerId', 'ownerName'])) ||
+        (isGuildMember(guildId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'xp', 'level', 'activeMissionId'])) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount']) &&
+         request.resource.data.memberCount <= resource.data.maxMembers &&
+         request.resource.data.memberCount >= 0)
+      );
+
+      // Delete: Only owner can disband
+      allow delete: if isSignedIn() && isGuildOwner(guildId);
+
+      // Guild members subcollection
+      match /members/{memberId} {
+        allow read: if isSignedIn();
+        // User can add themselves as 'owner' ONLY when founding a guild they own, or as 'member' when joining;
+        // officer/owner can add accepted applicants as 'member'
+        allow create: if isSignedIn() && isValidId(memberId) && (
+          (request.auth.uid == memberId && (
+            (request.resource.data.role == 'owner' &&
+             existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
+             getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid) ||
+            request.resource.data.role == 'member'
+          )) ||
+          (isGuildOfficerOrOwner(guildId) && request.resource.data.role == 'member')
+        );
+        // Only owner can promote/demote/transfer; officer can only manage non-owner roles; member can sync own contributions/profile
+        allow update: if isSignedIn() && (
+          isGuildOwner(guildId) ||
+          (isGuildOfficerOrOwner(guildId) && request.resource.data.role != 'owner') ||
+          (request.auth.uid == memberId && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['totalContributions', 'displayName', 'rank', 'level', 'avatar', 'equippedFrame']))
+        );
+        // User can leave (delete self), or officer/owner can remove members
+        allow delete: if isSignedIn() && (request.auth.uid == memberId || isGuildOfficerOrOwner(guildId));
+      }
+
+      // Join requests subcollection
+      match /join_requests/{requestId} {
+        allow read: if isSignedIn() && (request.auth.uid == requestId || isGuildOfficerOrOwner(guildId));
+        allow create: if isSignedIn() && isValidId(requestId) && request.auth.uid == requestId;
+        allow update, delete: if isSignedIn() && (request.auth.uid == requestId || isGuildOfficerOrOwner(guildId));
+      }
+
+      // Private invitations subcollection
+      match /invitations/{inviteCode} {
+        allow read: if isSignedIn();
+        allow create, delete: if isSignedIn() && isValidId(inviteCode) && isGuildOfficerOrOwner(guildId);
+        allow update: if isSignedIn() && (
+          isGuildOfficerOrOwner(guildId) ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'status'])
+        );
+      }
+
+      // Weekly missions subcollection
+      match /missions/{missionId} {
+        allow read: if isSignedIn();
+        // Allow officers/owners on existing guilds OR the founder during atomic guild-creation transaction
+        allow create: if isSignedIn() && isValidId(missionId) && (
+          isGuildOfficerOrOwner(guildId) ||
+          (existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
+           getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid)
+        );
+        allow update: if isSignedIn() && (isGuildOfficerOrOwner(guildId) || isGuildMember(guildId));
+        allow delete: if isSignedIn() && isGuildOwner(guildId);
+
+        // Contribution audit log subcollection
+        match /contributions/{contributionId} {
+          allow read: if isSignedIn();
+          allow create: if isSignedIn() && isValidId(contributionId) &&
+            isGuildMember(guildId) &&
+            request.resource.data.userId == request.auth.uid;
+          allow update, delete: if false; // Immutable audit records
+        }
+
+        // Single-claim reward ledger subcollection
+        match /claims/{claimUserId} {
+          allow read: if isSignedIn() && request.auth.uid == claimUserId;
+          allow create: if isSignedIn() && isValidId(claimUserId) &&
+            request.auth.uid == claimUserId &&
+            isGuildMember(guildId);
+          allow update, delete: if false; // Immutable single-claim ledger
+        }
+      }
+    }
+
+    // Safety: Moderation reports (write-only for callers; cannot be read or deleted by regular users)
+    match /moderation_reports/{reportId} {
+      allow read: if false;
+      allow create: if isSignedIn() && isValidId(reportId) && request.resource.data.reporterUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Safety: User block list
+    match /user_blocks/{userId}/blocked_users/{targetUserId} {
+      allow read, write: if isOwner(userId) && isValidId(userId) && isValidId(targetUserId);
+    }
+  }
+}

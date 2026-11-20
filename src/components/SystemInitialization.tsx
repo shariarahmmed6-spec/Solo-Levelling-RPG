@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { UserGoal, Mission } from '../types';
+import { UserGoal, Mission, AppState } from '../types';
 import { playSound } from '../utils/sound';
 import {
   detectCategory,
   generateMissionName,
   createPersonalizedMission,
-  getCategoryIcon,
   GoalCategory
 } from '../utils/aiMissions';
 import {
@@ -24,13 +23,23 @@ import {
   Target,
   Activity,
   Layers,
-  Sparkles,
   Zap,
   Clock,
-  Camera
+  Camera,
+  Cloud,
+  CloudDownload,
+  Dumbbell,
+  Coins,
+  Briefcase,
+  Code2,
+  GraduationCap,
+  Compass,
+  HeartPulse,
+  AlertCircle
 } from 'lucide-react';
 import { ImageCropModal } from './identity/ImageCropModal';
-import { DEFAULT_ARISE_AVATAR } from './ProfileAvatar';
+import { auth, signInWithGoogle, fetchStateFromCloud } from '../services/firebase';
+import { saveAvatarToStorage } from '../utils/avatarStorage';
 
 interface SystemInitializationProps {
   onInitialize: (
@@ -45,9 +54,9 @@ interface SystemInitializationProps {
     isNewUnlock?: boolean
   ) => void;
   soundEnabled: boolean;
+  onRestoreState?: (state: AppState) => void;
 }
 
-// Age calculation helper
 export function calculateAge(birthDateString: string): number {
   if (!birthDateString) return 0;
   const dob = new Date(birthDateString);
@@ -61,7 +70,6 @@ export function calculateAge(birthDateString: string): number {
   return Math.max(0, age);
 }
 
-// Preset suggestions for Screen 2
 const GOAL_SUGGESTIONS = [
   'Build Muscle',
   'Get Better Grades',
@@ -73,14 +81,71 @@ const GOAL_SUGGESTIONS = [
   'Improve Discipline'
 ];
 
+function renderCategorySymbol(category?: string) {
+  switch (category) {
+    case 'Fitness':
+      return <Dumbbell className="w-4 h-4 text-red-500" />;
+    case 'Finance':
+      return <Coins className="w-4 h-4 text-red-500" />;
+    case 'Business':
+      return <Briefcase className="w-4 h-4 text-red-500" />;
+    case 'Skills':
+      return <Code2 className="w-4 h-4 text-red-500" />;
+    case 'Education':
+      return <GraduationCap className="w-4 h-4 text-red-500" />;
+    case 'Faith':
+      return <Compass className="w-4 h-4 text-red-500" />;
+    case 'Career':
+      return <Zap className="w-4 h-4 text-red-500" />;
+    case 'Health':
+      return <HeartPulse className="w-4 h-4 text-red-500" />;
+    case 'Personal Growth':
+    default:
+      return <Target className="w-4 h-4 text-red-500" />;
+  }
+}
+
 export default function SystemInitialization({
   onInitialize,
-  soundEnabled
+  soundEnabled,
+  onRestoreState
 }: SystemInitializationProps) {
-  // Navigation: 1: Identity -> 2: Goals -> 3: Future Self Scan -> 4: Holographic Profile
   const [currentScreen, setCurrentScreen] = useState<1 | 2 | 3 | 4>(1);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
 
-  // Screen 1: Identity state
+  const handleRestoreFromCloud = async () => {
+    if (!onRestoreState || isRestoring) return;
+    try {
+      setIsRestoring(true);
+      setRestoreMessage(null);
+      playSound('click', soundEnabled);
+
+      const user = auth.currentUser || (await signInWithGoogle());
+      const cloudData = await fetchStateFromCloud(user);
+
+      if (cloudData && cloudData.gameState && cloudData.gameState.character) {
+        if (cloudData.avatar || cloudData.gameState.character.avatar) {
+          saveAvatarToStorage(cloudData.avatar || cloudData.gameState.character.avatar!).catch(console.warn);
+        }
+        playSound('achievement', soundEnabled);
+        onRestoreState(cloudData.gameState);
+      } else {
+        playSound('failure', soundEnabled);
+        setRestoreMessage(`No saved profile found for ${user.email || 'this Google Account'}. Initialize a new profile below.`);
+      }
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        console.error('[SystemInitialization] Restore failed:', err);
+        setRestoreMessage('Cloud restore interrupted or unavailable. Check network.');
+        playSound('failure', soundEnabled);
+      }
+    } finally {
+      setIsRestoring(false);
+    }
+  };
+
   const [name, setName] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [avatar, setAvatar] = useState<string | null>(null);
@@ -95,11 +160,13 @@ export default function SystemInitialization({
     if (!file) return;
 
     if (!file.type.match(/^image\/(jpeg|jpg|png|webp)$/i)) {
-      alert('Please select a valid image file (JPG, PNG, or WebP).');
+      setPhotoError('Select a valid JPG, PNG, or WebP image file.');
       playSound('failure', soundEnabled);
+      e.target.value = '';
       return;
     }
 
+    setPhotoError(null);
     const reader = new FileReader();
     reader.onload = (event) => {
       const result = event.target?.result as string;
@@ -129,7 +196,6 @@ export default function SystemInitialization({
     }, 2400);
   };
 
-  // Screen 2: Goals state
   const [goals, setGoals] = useState<UserGoal[]>([
     {
       id: 'g_init_1',
@@ -156,30 +222,22 @@ export default function SystemInitialization({
   const [customGoalInput, setCustomGoalInput] = useState('');
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
 
-  // Screen 3: Future Self Scan state
   const [scanPhase, setScanPhase] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7>(1);
   const [scanProgress, setScanProgress] = useState<number>(5);
   const [rotatingProtocolIndex, setRotatingProtocolIndex] = useState(0);
 
-  // Calculated values
   const calculatedAge = birthDate ? calculateAge(birthDate) : 0;
   const isIdentityValid = name.trim().length > 0 && birthDate.trim().length > 0;
-
-  // Generated missions cache
   const generatedMissions = useRef<Mission[]>([]);
 
-  // Rotating system messages for Phase 6
   const protocolMessages = [
-    'Creating personalized quests...',
-    'Calibrating progression...',
-    'Configuring reminders...',
+    'Generating daily objectives...',
+    'Calibrating attribute curve...',
+    'Configuring focus intervals...',
     'Synchronizing Life Calendar...',
-    'Activating AI Coach...'
+    'Preparing command workspace...'
   ];
 
-  // -------------------------------------------------------------
-  // Screen 1 Handler: Identity Submission
-  // -------------------------------------------------------------
   const handleIdentitySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!isIdentityValid) return;
@@ -187,14 +245,10 @@ export default function SystemInitialization({
     setCurrentScreen(2);
   };
 
-  // -------------------------------------------------------------
-  // Screen 2 Handlers: Goal Management & Priority Drag-and-Drop
-  // -------------------------------------------------------------
   const handleAddGoal = (textToAdd: string) => {
     const trimmed = textToAdd.trim();
     if (!trimmed) return;
 
-    // Check if goal already exists
     if (goals.some(g => g.text.toLowerCase() === trimmed.toLowerCase())) {
       setCustomGoalInput('');
       return;
@@ -218,7 +272,6 @@ export default function SystemInitialization({
   const handleRemoveGoal = (id: string) => {
     setGoals(prev => {
       const filtered = prev.filter(g => g.id !== id);
-      // Re-assign 1-based priorities
       return filtered.map((g, idx) => ({ ...g, priority: idx + 1 }));
     });
     playSound('click', soundEnabled);
@@ -238,13 +291,12 @@ export default function SystemInitialization({
     playSound('click', soundEnabled);
   };
 
-  // Drag & Drop
   const handleDragStart = (e: React.DragEvent, index: number) => {
     setDraggedIndex(index);
     e.dataTransfer.effectAllowed = 'move';
   };
 
-  const handleDragOver = (e: React.DragEvent, index: number) => {
+  const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
   };
@@ -263,94 +315,37 @@ export default function SystemInitialization({
     playSound('click', soundEnabled);
   };
 
-  // -------------------------------------------------------------
-  // Screen 3 Transition: Start Future Self Scan
-  // -------------------------------------------------------------
   const handleStartScan = () => {
     if (goals.length === 0) return;
 
-    // Generate personalized missions
     const missions = goals.map((goal, idx) => createPersonalizedMission(goal, idx));
     generatedMissions.current = missions;
 
-    playSound('click', soundEnabled);
+    playSound('missionStart', soundEnabled);
     setCurrentScreen(3);
     setScanPhase(1);
     setScanProgress(5);
   };
 
-  // -------------------------------------------------------------
-  // Scan Sequence Timings (Signature 3–5 second experience)
-  // -------------------------------------------------------------
   useEffect(() => {
     if (currentScreen !== 3) return;
 
     const timers: NodeJS.Timeout[] = [];
-
-    // Phase 1: Initializing Neural Scan... (5%) - 0ms
     setScanPhase(1);
     setScanProgress(5);
 
-    // Phase 2: Analyzing Identity... (20%) - 600ms
-    timers.push(
-      setTimeout(() => {
-        setScanPhase(2);
-        setScanProgress(20);
-        playSound('click', soundEnabled);
-      }, 650)
-    );
-
-    // Phase 3: Scanning Future Objectives... (45%) - 1350ms
-    timers.push(
-      setTimeout(() => {
-        setScanPhase(3);
-        setScanProgress(45);
-        playSound('click', soundEnabled);
-      }, 1350)
-    );
-
-    // Phase 4: Detecting Priority Matrix... (60%) - 2100ms
-    timers.push(
-      setTimeout(() => {
-        setScanPhase(4);
-        setScanProgress(60);
-        playSound('click', soundEnabled);
-      }, 2100)
-    );
-
-    // Phase 5: Building Mission Framework... (80%) - 2900ms
-    timers.push(
-      setTimeout(() => {
-        setScanPhase(5);
-        setScanProgress(80);
-        playSound('click', soundEnabled);
-      }, 2900)
-    );
-
-    // Phase 6: Generating Daily Protocol... (95%) - 3700ms
-    timers.push(
-      setTimeout(() => {
-        setScanPhase(6);
-        setScanProgress(95);
-        playSound('click', soundEnabled);
-      }, 3700)
-    );
-
-    // Final Phase: SYSTEM ONLINE (100%) - 4500ms
-    timers.push(
-      setTimeout(() => {
-        setScanPhase(7);
-        setScanProgress(100);
-        playSound('reward', soundEnabled);
-      }, 4500)
-    );
+    timers.push(setTimeout(() => { setScanPhase(2); setScanProgress(20); playSound('click', soundEnabled); }, 650));
+    timers.push(setTimeout(() => { setScanPhase(3); setScanProgress(45); playSound('click', soundEnabled); }, 1350));
+    timers.push(setTimeout(() => { setScanPhase(4); setScanProgress(60); playSound('click', soundEnabled); }, 2100));
+    timers.push(setTimeout(() => { setScanPhase(5); setScanProgress(80); playSound('click', soundEnabled); }, 2900));
+    timers.push(setTimeout(() => { setScanPhase(6); setScanProgress(95); playSound('click', soundEnabled); }, 3700));
+    timers.push(setTimeout(() => { setScanPhase(7); setScanProgress(100); playSound('missionComplete', soundEnabled); }, 4500));
 
     return () => {
       timers.forEach(clearTimeout);
     };
   }, [currentScreen, soundEnabled]);
 
-  // Rotate Phase 6 protocol messages
   useEffect(() => {
     if (currentScreen === 3 && scanPhase === 6) {
       const interval = setInterval(() => {
@@ -362,16 +357,11 @@ export default function SystemInitialization({
 
   const [isUnlocking, setIsUnlocking] = useState(false);
 
-  // -------------------------------------------------------------
-  // Enter ARISE -> Phase 1 System Lock (0.2s) -> Handoff to App.tsx
-  // -------------------------------------------------------------
   const handleEnterArise = () => {
     if (isUnlocking) return;
     setIsUnlocking(true);
-    playSound('systemUnlock', soundEnabled);
+    playSound('missionStart', soundEnabled);
 
-    // Phase 1 (0.2s): Enter ARISE button fades away, screen dims slightly, soft cyan pulse appears in center.
-    // At 200ms, hand off to Dashboard with SystemUnlockTransition in Phase 2
     setTimeout(() => {
       onInitialize(
         {
@@ -390,191 +380,190 @@ export default function SystemInitialization({
   return (
     <div
       id="arise-onboarding-container"
-      className={`min-h-screen text-zinc-100 flex flex-col justify-center items-center px-4 py-8 font-sans relative overflow-hidden select-none transition-colors duration-200 ${
-        isUnlocking ? 'bg-[#040711]' : 'bg-[#070b14]'
+      className={`min-h-screen text-zinc-100 flex flex-col justify-center items-center px-4 py-8 relative overflow-hidden select-none transition-colors duration-200 ${
+        isUnlocking ? 'bg-[#040405]' : 'bg-[#060608]'
       }`}
     >
-      {/* Background Subtle Tactical Grid & Glow */}
-      <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(0,229,255,0.025)_1px,transparent_1px),linear-gradient(to_bottom,rgba(0,229,255,0.025)_1px,transparent_1px)] bg-[size:4rem_4rem] pointer-events-none" />
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[650px] h-[650px] bg-cyan-500/[0.035] rounded-full blur-[140px] pointer-events-none" />
+      {/* Subtle architectural grid */}
+      <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:4rem_4rem] pointer-events-none" />
 
-      {/* Phase 1 Soft Cyan Pulse in Center (emerges over 0.2s without sudden flash) */}
-      <div
-        className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 rounded-full bg-cyan-400/20 blur-2xl pointer-events-none transition-all duration-200 ease-out z-30 ${
-          isUnlocking ? 'opacity-100 scale-100' : 'opacity-0 scale-75'
-        }`}
-      />
-
-      {/* ========================================================================= */}
       {/* SCREEN 1: IDENTITY INITIALIZATION */}
-      {/* ========================================================================= */}
       {currentScreen === 1 && (
-        <div className="relative w-full max-w-md bg-[#0c1424] border border-cyan-500/20 rounded-2xl p-7 md:p-9 shadow-[0_0_50px_rgba(0,0,0,0.8),0_0_30px_rgba(0,229,255,0.08)] backdrop-blur-md transition-all duration-300 animate-in fade-in">
-          {/* Holographic Header Bar */}
-          <div className="flex justify-between items-center text-[10px] font-mono tracking-widest text-zinc-500 border-b border-cyan-500/15 pb-4 mb-7">
+        <div className="relative w-full max-w-md bg-[#121216] border border-[#24242C] rounded-[2px] p-7 md:p-9 shadow-[0_24px_48px_rgba(0,0,0,0.85)] animate-fadeIn">
+          <div className="flex justify-between items-center text-[11px] font-display text-zinc-400 border-b border-[#24242C] pb-4 mb-7">
             <div className="flex items-center gap-2">
-              <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="text-zinc-400 font-semibold uppercase">TACTICAL SYSTEM HUD</span>
+              <Cpu className="w-3.5 h-3.5 text-red-500" />
+              <span className="text-white">ARISE OS</span>
             </div>
-            <span className="text-cyan-400 font-bold flex items-center gap-1.5 font-mono">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-              STAGE 1 / 3
-            </span>
+            <span className="text-red-400 tabular-nums">Stage 1 / 3</span>
           </div>
 
-          {/* Screen Title & Subtitle */}
           <div className="text-center space-y-2 mb-8">
-            <div className="inline-flex items-center justify-center p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 mb-1 shadow-[0_0_15px_rgba(0,229,255,0.15)]">
+            <div className="inline-flex items-center justify-center p-2.5 rounded-[2px] bg-[#08080A] border border-[#24242C] text-red-500 mb-1">
               <Terminal className="w-5 h-5" />
             </div>
-            <h1 className="text-base md:text-lg font-mono font-black tracking-[0.2em] text-zinc-100 uppercase">
-              SYSTEM INITIALIZATION
+            <h1 className="text-lg md:text-xl font-display text-white tracking-wider">
+              System Initialization
             </h1>
-            <p className="text-xs text-zinc-400 leading-relaxed font-sans max-w-xs mx-auto">
-              "Before the system begins tracking your journey, identify yourself."
+            <p className="text-xs text-zinc-400 leading-relaxed max-w-xs mx-auto">
+              Establish your operator profile before calibrating missions, daily directives, and timeline tracking.
             </p>
           </div>
 
+          {onRestoreState && (
+            <div className="mb-6 p-4 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] flex flex-col sm:flex-row items-center justify-between gap-3 text-left">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-[2px] bg-[#121216] text-red-500 border border-[#24242C] shrink-0">
+                  <Cloud className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-display text-white">
+                    Returning Operator?
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    Restore your existing Cloud Firestore save.
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRestoreFromCloud}
+                disabled={isRestoring}
+                className="w-full sm:w-auto px-3.5 py-2 rounded-[2px] bg-[#19191F] hover:bg-red-600 border border-[#383844] hover:border-red-600 text-white font-display text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 disabled:opacity-50 whitespace-nowrap"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                <span>{isRestoring ? 'Connecting...' : 'Restore Cloud'}</span>
+              </button>
+            </div>
+          )}
+
+          {restoreMessage && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-[2px] bg-[#0B0B0E] border border-red-600/50 text-zinc-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
+              <span>{restoreMessage}</span>
+            </div>
+          )}
+
           <form onSubmit={handleIdentitySubmit} className="space-y-6">
-            {/* Name Input */}
             <div className="space-y-2">
               <label
                 htmlFor="user-name-input"
-                className="block text-[11px] font-mono uppercase tracking-wider text-zinc-300 font-semibold flex items-center gap-2"
+                className="block text-xs font-display text-zinc-300 flex items-center gap-2"
               >
-                <User className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Name</span>
+                <User className="w-3.5 h-3.5 text-red-500" />
+                <span>Operator Name</span>
               </label>
-              <div className="relative">
-                <input
-                  id="user-name-input"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Enter your name"
-                  maxLength={32}
-                  autoComplete="off"
-                  autoFocus
-                  className="w-full bg-[#101b2e] border border-cyan-500/25 rounded-xl px-4 py-3.5 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 font-sans transition-all duration-150 shadow-inner"
-                />
-              </div>
+              <input
+                id="user-name-input"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Enter your name"
+                maxLength={32}
+                autoComplete="off"
+                autoFocus
+                className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-4 py-3 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-red-600 transition-colors"
+              />
             </div>
 
-            {/* Date of Birth Input */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label
                   htmlFor="user-dob-input"
-                  className="block text-[11px] font-mono uppercase tracking-wider text-zinc-300 font-semibold flex items-center gap-2"
+                  className="block text-xs font-display text-zinc-300 flex items-center gap-2"
                 >
-                  <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                  <Calendar className="w-3.5 h-3.5 text-red-500" />
                   <span>Date of Birth</span>
                 </label>
                 {calculatedAge > 0 && (
-                  <span className="text-[10px] font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-500/30 px-2 py-0.5 rounded shadow-sm">
-                    Age: {calculatedAge} years
+                  <span className="text-[11px] font-display text-red-400 tabular-nums">
+                    Age {calculatedAge}
                   </span>
                 )}
               </div>
-              <div className="relative">
-                <input
-                  id="user-dob-input"
-                  type="date"
-                  value={birthDate}
-                  onChange={(e) => setBirthDate(e.target.value)}
-                  max={new Date().toISOString().split('T')[0]}
-                  min="1920-01-01"
-                  className="w-full bg-[#101b2e] border border-cyan-500/25 rounded-xl px-4 py-3.5 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 font-mono transition-all duration-150 shadow-inner [color-scheme:dark]"
-                />
-              </div>
-              <p className="text-[10px] text-zinc-500 font-mono leading-tight">
-                Used to configure your personal Life Calendar and chronological progression.
+              <input
+                id="user-dob-input"
+                type="date"
+                value={birthDate}
+                onChange={(e) => setBirthDate(e.target.value)}
+                max={new Date().toISOString().split('T')[0]}
+                min="1920-01-01"
+                className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-4 py-3 text-sm text-white focus:outline-none focus:border-red-600 font-display tabular-nums transition-colors [color-scheme:dark]"
+              />
+              <p className="text-[11px] text-zinc-500 leading-tight">
+                Used to configure your personal Life Calendar and milestone timeline.
               </p>
             </div>
 
-            {/* Profile Photo (Optional) */}
-            <div className="space-y-3 pt-2 border-t border-cyan-500/15">
+            <div className="space-y-3 pt-4 border-t border-[#24242C]">
               <div className="flex items-center justify-between">
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-zinc-300 font-semibold flex items-center gap-2">
-                  <Camera className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Profile Photo (Optional)</span>
+                <label className="text-xs font-display text-zinc-300 flex items-center gap-2">
+                  <Camera className="w-3.5 h-3.5 text-red-500" />
+                  <span>Portrait Photo (Optional)</span>
                 </label>
-                {avatar ? (
-                  <span className="text-[10px] font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-500/30 px-2 py-0.5 rounded shadow-sm flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3 text-cyan-400" />
-                    REGISTERED
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-mono text-zinc-500">
-                    OPTIONAL
-                  </span>
-                )}
+                <span className={`text-[11px] font-display ${avatar ? 'text-red-400' : 'text-zinc-500'}`}>
+                  {avatar ? 'Registered' : 'Optional'}
+                </span>
               </div>
 
-              <div className="p-4 bg-[#101b2e]/60 border border-cyan-500/20 rounded-xl flex flex-col sm:flex-row items-center gap-4">
-                {/* Circular Avatar Placeholder */}
+              {photoError && (
+                <div className="px-3 py-2 rounded-[2px] bg-red-950/40 border border-red-600/50 text-red-200 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                  <span>{photoError}</span>
+                </div>
+              )}
+
+              <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] flex flex-col sm:flex-row items-center gap-4">
                 <div className="relative shrink-0">
                   <div
-                    className={`relative w-20 h-20 rounded-full overflow-hidden border-2 bg-[#090D18] flex items-center justify-center transition-all duration-300 ${
-                      isPhotoScanning
-                        ? 'border-cyan-400 ring-4 ring-cyan-400/40 shadow-[0_0_30px_#00f2fe]'
-                        : avatar
-                        ? 'border-cyan-400 shadow-[0_0_20px_rgba(0,229,255,0.25)]'
-                        : 'border-cyan-500/30 shadow-[0_0_15px_rgba(0,229,255,0.08)]'
+                    style={{ aspectRatio: '3 / 4' }}
+                    className={`relative w-[75px] h-[100px] rounded-[2px] overflow-hidden border bg-[#08080A] flex items-center justify-center transition-colors ${
+                      avatar || isPhotoScanning ? 'border-red-600' : 'border-[#383844]'
                     }`}
                   >
                     {avatar ? (
                       <img
                         src={avatar}
                         alt="System Identity"
+                        style={{ aspectRatio: '3 / 4', objectFit: 'cover' }}
                         className="w-full h-full object-cover select-none"
                       />
                     ) : (
-                      <div className="flex flex-col items-center justify-center text-cyan-500/60 p-2 text-center select-none">
-                        <Camera className="w-6 h-6 mb-1 text-cyan-400/70" />
-                        <span className="text-[8px] font-mono uppercase tracking-wider text-cyan-400/80">Avatar</span>
+                      <div className="flex flex-col items-center justify-center text-zinc-500 p-2 text-center select-none">
+                        <Camera className="w-5 h-5 mb-1 text-zinc-400" />
+                        <span className="text-[9px] font-display">3:4 Frame</span>
                       </div>
                     )}
 
-                    {/* HUD Scan Effect (0.8s cyan line moving top to bottom + glow) */}
                     {isPhotoScanning && (
                       <div className="absolute inset-0 pointer-events-none overflow-hidden z-20">
-                        <div className="absolute left-0 right-0 h-[2px] bg-cyan-400 shadow-[0_0_12px_#00f2fe,0_0_4px_#ffffff] animate-hud-scan" />
-                        <div className="absolute inset-0 bg-cyan-500/20" />
+                        <div className="absolute left-0 right-0 h-[2px] bg-red-500 animate-hud-scan" />
+                        <div className="absolute inset-0 bg-red-600/10" />
                       </div>
                     )}
                   </div>
-
-                  {/* Registered checkmark icon badge */}
-                  {avatar && (
-                    <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-cyan-400 text-black flex items-center justify-center shadow-md">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-black stroke-[3]" />
-                    </div>
-                  )}
                 </div>
 
-                {/* Text & Actions */}
                 <div className="flex-1 text-center sm:text-left space-y-2">
                   <div>
-                    <h4 className="text-xs text-zinc-100 font-sans font-semibold">
-                      Add your System Identity.
+                    <h4 className="text-xs font-display text-white">
+                      Operator Portrait
                     </h4>
-                    <p className="text-[10px] text-zinc-400 font-mono mt-0.5">
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
                       {avatar
-                        ? 'Biometric photograph successfully calibrated.'
-                        : 'Upload a portrait from your device or skip to use default.'}
+                        ? '3:4 portrait calibrated for your identity profile.'
+                        : 'Upload a portrait or keep the default system emblem.'}
                     </p>
                   </div>
 
-                  {/* Confirmation text overlay */}
                   {showScanConfirmation && (
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/90 border border-cyan-400 text-cyan-300 font-mono text-[10px] font-bold tracking-wider uppercase shadow-[0_0_15px_rgba(0,229,255,0.4)] animate-in fade-in duration-200">
-                      <Sparkles className="w-3 h-3 text-cyan-400" />
-                      <span>SYSTEM IDENTITY REGISTERED</span>
+                    <div className="text-[11px] font-display text-red-400 flex items-center justify-center sm:justify-start gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Portrait Registered</span>
                     </div>
                   )}
 
-                  {/* Buttons */}
                   <div className="flex flex-wrap items-center gap-2 justify-center sm:justify-start pt-0.5">
                     <button
                       type="button"
@@ -582,33 +571,22 @@ export default function SystemInitialization({
                         playSound('click', soundEnabled);
                         fileInputRef.current?.click();
                       }}
-                      className="px-3.5 py-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-mono text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-sm"
+                      className="px-3.5 py-2 rounded-[2px] bg-[#19191F] hover:bg-[#22222A] border border-[#383844] text-white font-display text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      <Camera className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>{avatar ? 'Change Photo' : 'Choose from Gallery'}</span>
+                      <Camera className="w-3.5 h-3.5 text-red-500" />
+                      <span>{avatar ? 'Change Photo' : 'Choose Photo'}</span>
                     </button>
 
-                    {avatar ? (
+                    {avatar && (
                       <button
                         type="button"
                         onClick={() => {
                           playSound('click', soundEnabled);
                           setAvatar(null);
                         }}
-                        className="px-3 py-2 rounded-lg bg-transparent hover:bg-zinc-800/40 text-zinc-400 hover:text-rose-300 font-mono text-[10px] uppercase tracking-wider transition-all cursor-pointer"
+                        className="px-3 py-2 rounded-[2px] text-zinc-400 hover:text-red-400 font-display text-xs transition-colors cursor-pointer"
                       >
                         Remove
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playSound('click', soundEnabled);
-                          setAvatar(null);
-                        }}
-                        className="px-3 py-2 rounded-lg bg-transparent hover:bg-zinc-800/40 text-zinc-400 hover:text-zinc-200 font-mono text-[10px] uppercase tracking-wider transition-all cursor-pointer"
-                      >
-                        Skip for Now
                       </button>
                     )}
                   </div>
@@ -616,66 +594,53 @@ export default function SystemInitialization({
               </div>
             </div>
 
-            {/* Continue Button */}
             <div className="pt-2">
               <button
                 id="initialize-system-submit-btn"
                 type="submit"
                 disabled={!isIdentityValid}
-                className={`w-full py-3.5 rounded-xl font-mono text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 transition-all duration-200 cursor-pointer ${
+                className={`w-full py-3.5 rounded-[2px] font-display text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                   isIdentityValid
-                    ? 'bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_25px_rgba(0,229,255,0.35)] active:scale-[0.98]'
-                    : 'bg-[#101929] text-zinc-600 border border-cyan-500/10 cursor-not-allowed'
+                    ? 'bg-red-600 hover:bg-red-500 text-white'
+                    : 'bg-[#19191F] text-zinc-500 border border-[#24242C] cursor-not-allowed'
                 }`}
               >
-                <span>Initialize System</span>
-                <ChevronRight
-                  className={`w-4 h-4 transition-transform ${
-                    isIdentityValid ? 'translate-x-0 group-hover:translate-x-1 text-black' : 'text-zinc-600'
-                  }`}
-                />
+                <span>Continue to Goals</span>
+                <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           </form>
 
-          {/* Footer Security Watermark */}
-          <div className="mt-8 pt-4 border-t border-cyan-500/10 flex items-center justify-between text-[10px] font-mono text-zinc-600">
+          <div className="mt-7 pt-4 border-t border-[#24242C] flex items-center justify-between text-[11px] text-zinc-500">
             <div className="flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-500/40" />
-              <span>SECURE LOCAL ENCRYPTED CLIENT</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-red-500" />
+              <span>Local Encrypted Storage</span>
             </div>
-            <span>NODE 01</span>
+            <span className="font-display">Step 1</span>
           </div>
         </div>
       )}
 
-      {/* ========================================================================= */}
       {/* SCREEN 2: GOAL INITIALIZATION */}
-      {/* ========================================================================= */}
       {currentScreen === 2 && (
-        <div className="relative w-full max-w-lg bg-[#0c1424] border border-cyan-500/20 rounded-2xl p-6 md:p-8 shadow-[0_0_50px_rgba(0,0,0,0.8),0_0_30px_rgba(0,229,255,0.08)] backdrop-blur-md transition-all duration-300 animate-in fade-in">
-          {/* Header Bar */}
-          <div className="flex justify-between items-center text-[10px] font-mono tracking-widest text-zinc-500 border-b border-cyan-500/15 pb-3.5 mb-6">
+        <div className="relative w-full max-w-lg bg-[#121216] border border-[#24242C] rounded-[2px] p-6 md:p-8 shadow-[0_24px_48px_rgba(0,0,0,0.85)] animate-fadeIn">
+          <div className="flex justify-between items-center text-[11px] font-display text-zinc-400 border-b border-[#24242C] pb-3.5 mb-6">
             <div className="flex items-center gap-2">
-              <Target className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="text-zinc-400 font-semibold uppercase">GOAL CALIBRATION</span>
+              <Target className="w-3.5 h-3.5 text-red-500" />
+              <span className="text-white">Goal Calibration</span>
             </div>
-            <span className="text-cyan-400 font-bold flex items-center gap-1.5 font-mono">
-              STAGE 2 / 3
-            </span>
+            <span className="text-red-400 tabular-nums">Stage 2 / 3</span>
           </div>
 
-          {/* Screen Title & Subtitle */}
           <div className="text-center space-y-2 mb-6">
-            <h1 className="text-lg md:text-xl font-mono font-black tracking-tight text-zinc-100">
-              What do you want to become?
+            <h1 className="text-lg md:text-xl font-display text-white">
+              Define Your Core Objectives
             </h1>
-            <p className="text-xs text-zinc-400 leading-relaxed font-sans max-w-md mx-auto">
-              "Your goals will shape how ARISE behaves. The system will generate missions, quests, reminders, and progression specifically for your journey."
+            <p className="text-xs text-zinc-400 leading-relaxed max-w-md mx-auto">
+              ARISE structures daily quests, skill progression, and mission tracking around your prioritized goals.
             </p>
           </div>
 
-          {/* Goal Input Field */}
           <div className="space-y-4 mb-6">
             <form
               onSubmit={(e) => {
@@ -688,17 +653,17 @@ export default function SystemInitialization({
                 type="text"
                 value={customGoalInput}
                 onChange={(e) => setCustomGoalInput(e.target.value)}
-                placeholder="Write a custom goal (e.g. Master React, Run 5km)..."
+                placeholder="Write a goal (e.g. Master React, Run 5km)..."
                 maxLength={48}
-                className="flex-1 bg-[#101b2e] border border-cyan-500/25 rounded-xl px-4 py-3 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/30 font-sans shadow-inner"
+                className="flex-1 bg-[#08080A] border border-[#24242C] rounded-[2px] px-4 py-3 text-sm text-white placeholder-zinc-600 focus:outline-none focus:border-red-600 transition-colors"
               />
               <button
                 type="submit"
                 disabled={!customGoalInput.trim()}
-                className={`px-4 py-3 rounded-xl font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`px-4 py-3 rounded-[2px] font-display text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
                   customGoalInput.trim()
-                    ? 'bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_15px_rgba(0,229,255,0.3)]'
-                    : 'bg-[#101929] text-zinc-600 border border-cyan-500/10 cursor-not-allowed'
+                    ? 'bg-red-600 hover:bg-red-500 text-white'
+                    : 'bg-[#19191F] text-zinc-500 border border-[#24242C] cursor-not-allowed'
                 }`}
               >
                 <Plus className="w-4 h-4" />
@@ -706,10 +671,9 @@ export default function SystemInitialization({
               </button>
             </form>
 
-            {/* Suggestions Chips (Pills) */}
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 font-semibold block">
-                SUGGESTIONS (TAP TO ADD):
+            <div className="space-y-2">
+              <span className="text-[11px] font-display text-zinc-400 block">
+                Quick Suggestions
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {GOAL_SUGGESTIONS.map((sug) => {
@@ -722,10 +686,10 @@ export default function SystemInitialization({
                       type="button"
                       disabled={alreadyAdded}
                       onClick={() => handleAddGoal(sug)}
-                      className={`text-[11px] font-sans px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
+                      className={`text-xs px-2.5 py-1.5 rounded-[2px] border transition-colors cursor-pointer ${
                         alreadyAdded
-                          ? 'bg-[#101726]/40 border-cyan-500/5 text-zinc-600 cursor-default line-through'
-                          : 'bg-[#101b2e] hover:bg-cyan-950/40 border-cyan-500/15 hover:border-cyan-500/30 text-zinc-300 hover:text-cyan-300'
+                          ? 'bg-[#08080A] border-[#24242C] text-zinc-600 cursor-default line-through'
+                          : 'bg-[#0B0B0E] hover:bg-[#19191F] border-[#24242C] hover:border-red-600/60 text-zinc-300 hover:text-white'
                       }`}
                     >
                       + {sug}
@@ -736,81 +700,68 @@ export default function SystemInitialization({
             </div>
           </div>
 
-          {/* Active Goals & Priority Ordering List */}
-          <div className="space-y-2 mb-7">
-            <div className="flex justify-between items-center text-[10px] font-mono text-zinc-500 uppercase tracking-wider">
-              <span>PRIORITY MATRIX (DRAG OR USE ARROWS TO ORDER)</span>
-              <span>{goals.length} ACTIVE {goals.length === 1 ? 'GOAL' : 'GOALS'}</span>
+          <div className="space-y-2.5 mb-7">
+            <div className="flex justify-between items-center text-[11px] font-display text-zinc-400">
+              <span>Priority Order (Drag or Arrow)</span>
+              <span className="tabular-nums">{goals.length} {goals.length === 1 ? 'Goal' : 'Goals'}</span>
             </div>
 
             {goals.length === 0 ? (
-              <div className="p-6 rounded-xl border border-dashed border-cyan-500/15 bg-[#101929]/50 text-center text-xs text-zinc-500 font-mono">
-                No goals added yet. Choose from the suggestions above or enter a custom goal.
+              <div className="p-6 rounded-[2px] border border-dashed border-[#383844] bg-[#0B0B0E] text-center text-xs text-zinc-400">
+                No goals added yet. Choose from suggestions or write your own objective.
               </div>
             ) : (
               <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
                 {goals.map((goal, idx) => {
                   const isTopPriority = idx === 0;
-                  const catIcon = getCategoryIcon(goal.category);
-
                   return (
                     <div
                       key={goal.id}
                       draggable
                       onDragStart={(e) => handleDragStart(e, idx)}
-                      onDragOver={(e) => handleDragOver(e, idx)}
+                      onDragOver={handleDragOver}
                       onDrop={(e) => handleDrop(e, idx)}
-                      className={`flex items-center justify-between p-3 rounded-xl border transition-all select-none ${
+                      className={`flex items-center justify-between p-3 rounded-[2px] border transition-colors select-none ${
                         isTopPriority
-                          ? 'bg-[#122238] border-cyan-500/40 text-zinc-100 shadow-[0_0_15px_rgba(0,229,255,0.12)]'
-                          : 'bg-[#101b2e]/90 border-cyan-500/15 text-zinc-300 hover:border-cyan-500/25'
+                          ? 'bg-[#19191F] border-red-600/60 text-white'
+                          : 'bg-[#0B0B0E] border-[#24242C] text-zinc-300 hover:border-[#383844]'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
                         <div
-                          className="cursor-grab active:cursor-grabbing text-zinc-500 hover:text-cyan-400 p-0.5"
+                          className="cursor-grab active:cursor-grabbing text-zinc-500 hover:text-white p-0.5"
                           title="Drag to reorder"
                         >
                           <GripVertical className="w-4 h-4" />
                         </div>
 
-                        <span className="text-base shrink-0">{catIcon}</span>
+                        <div className="w-7 h-7 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-center justify-center shrink-0">
+                          {renderCategorySymbol(goal.category)}
+                        </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-zinc-200 truncate font-sans">
-                              {goal.text}
-                            </span>
+                          <div className="text-xs font-medium text-white truncate">
+                            {goal.text}
                           </div>
-                          <div className="flex items-center gap-2 text-[10px] font-mono mt-0.5">
-                            <span className="text-cyan-400/80 bg-cyan-950/50 border border-cyan-500/20 px-1.5 py-0.2 rounded uppercase">
-                              {goal.category}
-                            </span>
-                            <span className="text-zinc-500">
-                              → {goal.missionName}
-                            </span>
+                          <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 mt-0.5 truncate">
+                            <span>{goal.category}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{goal.missionName}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0 ml-2">
-                        {isTopPriority ? (
-                          <span className="text-[9px] font-mono font-bold text-cyan-300 bg-cyan-500/20 border border-cyan-500/30 px-2 py-0.5 rounded uppercase tracking-wider">
-                            #1 PRIORITY
-                          </span>
-                        ) : (
-                          <span className="text-[9px] font-mono text-zinc-500 bg-[#0c1424] border border-cyan-500/10 px-1.5 py-0.5 rounded">
-                            #{idx + 1}
-                          </span>
-                        )}
+                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                        <span className={`text-[11px] font-display tabular-nums ${isTopPriority ? 'text-red-400' : 'text-zinc-500'}`}>
+                          {isTopPriority ? '#1 Lead' : `#${idx + 1}`}
+                        </span>
 
-                        {/* Reorder controls for accessibility / mobile */}
                         <div className="flex flex-col gap-0.5 ml-1">
                           <button
                             type="button"
                             disabled={idx === 0}
                             onClick={() => handleMoveGoal(idx, 'up')}
-                            className="p-1 text-zinc-500 hover:text-cyan-400 disabled:opacity-20 cursor-pointer"
+                            className="p-1 text-zinc-400 hover:text-white disabled:opacity-20 cursor-pointer"
                             title="Move Up"
                           >
                             <ArrowUp className="w-3 h-3" />
@@ -819,18 +770,17 @@ export default function SystemInitialization({
                             type="button"
                             disabled={idx === goals.length - 1}
                             onClick={() => handleMoveGoal(idx, 'down')}
-                            className="p-1 text-zinc-500 hover:text-cyan-400 disabled:opacity-20 cursor-pointer"
+                            className="p-1 text-zinc-400 hover:text-white disabled:opacity-20 cursor-pointer"
                             title="Move Down"
                           >
                             <ArrowDown className="w-3 h-3" />
                           </button>
                         </div>
 
-                        {/* Remove button */}
                         <button
                           type="button"
                           onClick={() => handleRemoveGoal(goal.id)}
-                          className="p-1 text-zinc-500 hover:text-red-400 ml-1 cursor-pointer transition-colors"
+                          className="p-1 text-zinc-500 hover:text-red-500 ml-1 cursor-pointer transition-colors"
                           title="Remove Goal"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -843,121 +793,95 @@ export default function SystemInitialization({
             )}
           </div>
 
-          {/* Continue Button */}
           <button
             id="begin-future-scan-btn"
             type="button"
             disabled={goals.length === 0}
             onClick={handleStartScan}
-            className={`w-full py-3.5 rounded-xl font-mono text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 transition-all duration-200 cursor-pointer ${
+            className={`w-full py-3.5 rounded-[2px] font-display text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer ${
               goals.length > 0
-                ? 'bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_25px_rgba(0,229,255,0.35)] active:scale-[0.98]'
-                : 'bg-[#101929] text-zinc-600 border border-cyan-500/10 cursor-not-allowed'
+                ? 'bg-red-600 hover:bg-red-500 text-white'
+                : 'bg-[#19191F] text-zinc-500 border border-[#24242C] cursor-not-allowed'
             }`}
           >
-            <Sparkles className="w-4 h-4" />
-            <span>Begin Future Scan</span>
-            <ChevronRight className="w-4 h-4 ml-1" />
+            <span>Build System Profile</span>
+            <ChevronRight className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* SCREEN 3: FUTURE SELF SCAN (SIGNATURE EXPERIENCE) */}
-      {/* ========================================================================= */}
+      {/* SCREEN 3: CALIBRATION SEQUENCE */}
       {currentScreen === 3 && (
         <div
-          className={`relative w-full max-w-lg bg-[#0c1424] border border-cyan-500/25 rounded-2xl p-7 md:p-9 shadow-[0_0_60px_rgba(0,0,0,0.85),0_0_35px_rgba(0,229,255,0.1)] backdrop-blur-md transition-all duration-200 overflow-hidden ${
-            isUnlocking
-              ? 'opacity-25 scale-[0.99] border-cyan-500/10'
-              : scanPhase === 7
-              ? 'bg-[#080e1a] shadow-[0_0_70px_rgba(0,229,255,0.18)]'
-              : ''
+          className={`relative w-full max-w-lg bg-[#121216] border border-[#24242C] rounded-[2px] p-7 md:p-9 shadow-[0_24px_48px_rgba(0,0,0,0.85)] transition-opacity duration-200 overflow-hidden ${
+            isUnlocking ? 'opacity-25' : ''
           }`}
         >
-          {/* Subtle Scanning Line Animation */}
-          <div className="absolute inset-0 pointer-events-none overflow-hidden rounded-2xl">
-            <div className="w-full h-24 bg-gradient-to-b from-transparent via-cyan-400/10 to-transparent animate-[scanline_2.4s_ease-in-out_infinite]" />
-          </div>
-
-          {/* Header Bar */}
-          <div className="flex justify-between items-center text-[10px] font-mono tracking-widest text-zinc-500 border-b border-cyan-500/15 pb-4 mb-7 relative z-10">
+          <div className="flex justify-between items-center text-[11px] font-display text-zinc-400 border-b border-[#24242C] pb-4 mb-7">
             <div className="flex items-center gap-2">
-              <Activity className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
-              <span className="text-zinc-300 font-semibold uppercase">FUTURE SELF SCANNER</span>
+              <Activity className="w-3.5 h-3.5 text-red-500" />
+              <span className="text-white">Profile Calibration</span>
             </div>
-            <span className="text-cyan-400 font-bold font-mono tracking-wider">
+            <span className="text-red-400 font-display tabular-nums">
               {scanProgress}%
             </span>
           </div>
 
-          {/* Rotating Scanner Ring / Core Command Center */}
-          <div className="flex flex-col items-center justify-center my-6 relative z-10">
-            <div className="relative w-28 h-28 flex items-center justify-center">
-              {/* Outer Rotating Tactical Ring */}
-              <div className="absolute inset-0 rounded-full border border-dashed border-cyan-400/40 animate-[spin_8s_linear_infinite]" />
-              {/* Counter Rotating Ring */}
-              <div className="absolute inset-2 rounded-full border-2 border-t-cyan-400 border-r-transparent border-b-cyan-500/20 border-l-transparent animate-[spin_4s_linear_infinite_reverse]" />
-              {/* Inner Soft Glowing Core */}
-              <div className="w-16 h-16 rounded-full bg-cyan-950/60 border border-cyan-500/40 flex items-center justify-center shadow-[0_0_25px_rgba(0,229,255,0.3)]">
-                {scanPhase === 7 ? (
-                  <CheckCircle2 className="w-8 h-8 text-cyan-400 animate-in zoom-in-75 duration-300" />
-                ) : (
-                  <Cpu className="w-7 h-7 text-cyan-400 animate-pulse" />
-                )}
-              </div>
+          <div className="flex flex-col items-center justify-center my-6">
+            <div className="w-24 h-24 rounded-[2px] border border-[#383844] bg-[#08080A] flex items-center justify-center relative">
+              {scanPhase === 7 ? (
+                <CheckCircle2 className="w-9 h-9 text-red-500" />
+              ) : (
+                <Cpu className="w-8 h-8 text-white" />
+              )}
+              <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-red-600" />
             </div>
           </div>
 
-          {/* Phase Content Area */}
-          <div className="space-y-5 min-h-[190px] relative z-10 text-center flex flex-col justify-center">
-            {/* Phase 1: Initializing Neural Scan... */}
+          <div className="space-y-4 min-h-[190px] text-center flex flex-col justify-center">
             {scanPhase === 1 && (
-              <div className="space-y-2 animate-in fade-in duration-200">
-                <h2 className="text-base font-mono font-bold text-cyan-300 uppercase tracking-widest">
-                  Initializing Neural Scan...
+              <div className="space-y-2 animate-fadeIn">
+                <h2 className="text-base font-display text-white">
+                  Initializing Operator Matrix
                 </h2>
-                <p className="text-xs text-zinc-400 font-mono">
-                  Calibrating biometric parameters & quantum life timeline...
+                <p className="text-xs text-zinc-400">
+                  Configuring identity signature and personal timeline...
                 </p>
               </div>
             )}
 
-            {/* Phase 2: Analyzing Identity... */}
             {scanPhase === 2 && (
-              <div className="space-y-3 animate-in fade-in duration-200 text-left bg-[#101b2e]/60 border border-cyan-500/20 p-4 rounded-xl">
-                <div className="text-[11px] font-mono text-cyan-400 font-bold uppercase tracking-wider flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-                  Analyzing Identity...
+              <div className="space-y-3 animate-fadeIn text-left bg-[#0B0B0E] border border-[#24242C] p-4 rounded-[2px]">
+                <div className="text-xs font-display text-red-400">
+                  Verifying Identity Record
                 </div>
-                <div className="space-y-1.5 text-xs font-mono text-zinc-300 pl-4">
-                  <div className="flex items-center gap-2 text-cyan-200">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Name Verified: <strong className="text-white">{name}</strong></span>
+                <div className="space-y-1.5 text-xs text-zinc-300">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-red-500" />
+                    <span>Operator: <strong className="text-white">{name}</strong></span>
                   </div>
-                  <div className="flex items-center gap-2 text-cyan-200">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Age Calculated: <strong className="text-white">{calculatedAge} Years</strong></span>
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-red-500" />
+                    <span>Age: <strong className="text-white tabular-nums">{calculatedAge} Years</strong></span>
                   </div>
-                  <div className="flex items-center gap-2 text-cyan-200">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Timeline Created: <strong className="text-white">Life Calendar Configured</strong></span>
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-red-500" />
+                    <span>Life Calendar configured</span>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Phase 3: Scanning Future Objectives... */}
             {scanPhase === 3 && (
-              <div className="space-y-3 animate-in fade-in duration-200 text-left bg-[#101b2e]/60 border border-cyan-500/20 p-4 rounded-xl">
-                <div className="text-[11px] font-mono text-cyan-400 font-bold uppercase tracking-wider flex items-center gap-2">
-                  <Target className="w-3.5 h-3.5 text-cyan-400" />
-                  Scanning Future Objectives...
+              <div className="space-y-3 animate-fadeIn text-left bg-[#0B0B0E] border border-[#24242C] p-4 rounded-[2px]">
+                <div className="text-xs font-display text-red-400 flex items-center gap-2">
+                  <Target className="w-3.5 h-3.5" />
+                  <span>Indexing Active Objectives</span>
                 </div>
-                <div className="space-y-1.5 text-xs font-mono text-zinc-300 max-h-[110px] overflow-y-auto pl-2">
-                  {goals.map((g) => (
-                    <div key={g.id} className="flex items-center gap-2 text-cyan-100">
-                      <span className="text-cyan-400 font-bold">✓</span>
+                <div className="space-y-1.5 text-xs text-zinc-200 max-h-[110px] overflow-y-auto">
+                  {goals.map((g, idx) => (
+                    <div key={g.id} className="flex items-center gap-2">
+                      <span className="font-display text-red-500 tabular-nums">0{idx + 1}.</span>
                       <span>{g.text}</span>
                     </div>
                   ))}
@@ -965,75 +889,68 @@ export default function SystemInitialization({
               </div>
             )}
 
-            {/* Phase 4: Detecting Priority Matrix... */}
             {scanPhase === 4 && (
-              <div className="space-y-3 animate-in fade-in duration-200 text-center">
-                <h2 className="text-sm font-mono font-bold text-cyan-300 uppercase tracking-widest flex items-center justify-center gap-2">
-                  <Layers className="w-4 h-4 text-cyan-400" />
-                  Detecting Priority Matrix...
+              <div className="space-y-3 animate-fadeIn text-center">
+                <h2 className="text-sm font-display text-white flex items-center justify-center gap-2">
+                  <Layers className="w-4 h-4 text-red-500" />
+                  <span>Calculating Priority Weights</span>
                 </h2>
-                {/* Subtle Animated Matrix Grid */}
-                <div className="grid grid-cols-6 gap-1.5 p-3 rounded-xl bg-[#101b2e]/80 border border-cyan-500/20 max-w-xs mx-auto">
+                <div className="grid grid-cols-6 gap-1.5 p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] max-w-xs mx-auto">
                   {Array.from({ length: 18 }).map((_, i) => (
                     <div
                       key={i}
-                      className="h-5 rounded bg-cyan-950/80 border border-cyan-500/25 flex items-center justify-center text-[9px] font-mono text-cyan-400 animate-pulse"
-                      style={{ animationDelay: `${(i % 5) * 120}ms` }}
+                      className="h-5 rounded-[2px] bg-[#121216] border border-[#24242C] flex items-center justify-center text-[10px] font-display text-zinc-300 tabular-nums"
                     >
                       P{((i % goals.length) + 1)}
                     </div>
                   ))}
                 </div>
-                <p className="text-[11px] text-zinc-400 font-mono">
-                  Synthesizing neural weights for #{goals[0]?.text}...
+                <p className="text-xs text-zinc-400">
+                  Primary focus: {goals[0]?.text}
                 </p>
               </div>
             )}
 
-            {/* Phase 5: Building Mission Framework... */}
             {scanPhase === 5 && (
-              <div className="space-y-3 animate-in fade-in duration-200 text-left bg-[#101b2e]/60 border border-cyan-500/20 p-4 rounded-xl">
-                <div className="text-[11px] font-mono text-cyan-400 font-bold uppercase tracking-wider flex items-center gap-2">
-                  <Zap className="w-3.5 h-3.5 text-cyan-400" />
-                  Building Mission Framework...
+              <div className="space-y-3 animate-fadeIn text-left bg-[#0B0B0E] border border-[#24242C] p-4 rounded-[2px]">
+                <div className="text-xs font-display text-red-400 flex items-center gap-2">
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>Mission Frameworks Ready</span>
                 </div>
-                <div className="space-y-1.5 text-xs font-mono text-zinc-300 pl-2">
+                <div className="space-y-1.5 text-xs text-zinc-200">
                   {generatedMissions.current.map((m) => (
-                    <div key={m.id} className="flex items-center gap-2">
-                      <span>{m.icon}</span>
-                      <span className="font-semibold text-white">{m.name}</span>
-                      <span className="text-[10px] text-cyan-400 bg-cyan-950/60 border border-cyan-500/20 px-1 rounded">
-                        DEPLOYED
-                      </span>
+                    <div key={m.id} className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {renderCategorySymbol(m.goalCategory)}
+                        <span className="font-medium text-white">{m.name}</span>
+                      </div>
+                      <span className="text-[11px] font-display text-red-400">Active</span>
                     </div>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Phase 6: Generating Daily Protocol... */}
             {scanPhase === 6 && (
-              <div className="space-y-3 animate-in fade-in duration-200 text-center">
-                <h2 className="text-sm font-mono font-bold text-cyan-300 uppercase tracking-widest flex items-center justify-center gap-2">
-                  <Clock className="w-4 h-4 text-cyan-400" />
-                  Generating Daily Protocol...
+              <div className="space-y-3 animate-fadeIn text-center">
+                <h2 className="text-sm font-display text-white flex items-center justify-center gap-2">
+                  <Clock className="w-4 h-4 text-red-500" />
+                  <span>Generating Daily Protocol</span>
                 </h2>
-                <div className="p-4 rounded-xl bg-[#101b2e]/90 border border-cyan-500/30 text-xs font-mono text-cyan-200 shadow-inner">
-                  <span className="text-cyan-400 font-bold mr-2">›</span>
-                  <span className="animate-pulse">{protocolMessages[rotatingProtocolIndex]}</span>
+                <div className="p-4 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-xs font-display text-zinc-200">
+                  {protocolMessages[rotatingProtocolIndex]}
                 </div>
               </div>
             )}
 
-            {/* Final Phase: SYSTEM ONLINE */}
             {scanPhase === 7 && (
-              <div className="space-y-4 animate-in zoom-in-95 duration-400 text-center py-2">
+              <div className="space-y-4 animate-fadeIn text-center py-2">
                 <div className="space-y-1.5">
-                  <h1 className="text-2xl font-mono font-black tracking-[0.25em] text-white uppercase text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-white to-cyan-400 drop-shadow-[0_0_20px_rgba(0,229,255,0.6)]">
-                    SYSTEM ONLINE
+                  <h1 className="text-2xl font-display tracking-widest text-white">
+                    System Online
                   </h1>
-                  <p className="text-xs text-cyan-300/80 font-sans italic max-w-xs mx-auto leading-relaxed">
-                    "Your future is no longer imagined. It is now being built."
+                  <p className="text-xs text-zinc-400 max-w-xs mx-auto leading-relaxed">
+                    Your workspace is calibrated. Execute your daily directives consistently.
                   </p>
                 </div>
 
@@ -1043,23 +960,22 @@ export default function SystemInitialization({
                     type="button"
                     onClick={handleEnterArise}
                     disabled={isUnlocking}
-                    className={`w-full py-4 rounded-xl font-mono text-xs font-black uppercase tracking-[0.2em] bg-cyan-400 hover:bg-cyan-300 text-black shadow-[0_0_30px_rgba(0,229,255,0.5)] active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 transition-all duration-200 ${
-                      isUnlocking ? 'opacity-0 pointer-events-none scale-95' : 'opacity-100'
+                    className={`w-full py-3.5 rounded-[2px] font-display text-xs bg-red-600 hover:bg-red-500 text-white flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      isUnlocking ? 'opacity-0 pointer-events-none' : 'opacity-100'
                     }`}
                   >
-                    <span>Enter ARISE</span>
-                    <ChevronRight className="w-4 h-4 text-black" />
+                    <span>Enter Workspace</span>
+                    <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Progress Bar */}
-          <div className="space-y-1.5 pt-4 mt-6 border-t border-cyan-500/15 relative z-10">
-            <div className="w-full h-1.5 bg-[#101b2e] rounded-full overflow-hidden border border-cyan-500/20 p-px">
+          <div className="pt-4 mt-6 border-t border-[#24242C]">
+            <div className="w-full h-1.5 bg-[#08080A] rounded-[1px] overflow-hidden border border-[#24242C]">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-blue-500 to-cyan-400 transition-all duration-500 shadow-[0_0_12px_rgba(0,229,255,0.5)]"
+                className="h-full bg-red-600 transition-all duration-300"
                 style={{ width: `${scanProgress}%` }}
               />
             </div>
@@ -1067,85 +983,59 @@ export default function SystemInitialization({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* SCREEN 4: HOLOGRAPHIC SYSTEM PROFILE (2-SECOND REVEAL) */}
-      {/* ========================================================================= */}
+      {/* SCREEN 4: REGISTRATION DOSSIER */}
       {currentScreen === 4 && (
-        <div className="relative w-full max-w-md bg-[#09111f] border-2 border-cyan-400/60 rounded-2xl p-7 shadow-[0_0_70px_rgba(0,229,255,0.35),inset_0_0_30px_rgba(0,229,255,0.1)] backdrop-blur-md transition-all duration-300 animate-in fade-in zoom-in-95 select-none overflow-hidden">
-          {/* Holographic Scanline Overlay */}
-          <div className="absolute inset-0 bg-[linear-gradient(rgba(0,229,255,0.06)_1px,transparent_1px)] bg-[size:100%_4px] pointer-events-none" />
-
-          {/* Holographic Header */}
-          <div className="flex justify-between items-center text-[10px] font-mono tracking-widest text-cyan-400 border-b border-cyan-500/30 pb-3 mb-6 relative z-10">
-            <span className="font-bold flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-              CLASSIFIED SYSTEM REGISTRATION
+        <div className="relative w-full max-w-md bg-[#121216] border border-[#383844] rounded-[2px] p-7 shadow-[0_24px_48px_rgba(0,0,0,0.85)] animate-fadeIn select-none">
+          <div className="flex justify-between items-center text-[11px] font-display text-zinc-300 border-b border-[#24242C] pb-3 mb-6">
+            <span className="flex items-center gap-1.5 text-white">
+              <ShieldCheck className="w-3.5 h-3.5 text-red-500" />
+              <span>Operator Registration</span>
             </span>
-            <span className="bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 px-2 py-0.5 rounded font-mono font-bold">
-              STATUS: ONLINE
-            </span>
+            <span className="text-red-400">Online</span>
           </div>
 
-          {/* Profile Details */}
-          <div className="space-y-4 relative z-10 font-mono">
-            <div className="flex items-center gap-4 bg-[#101c30]/90 border border-cyan-500/30 p-4 rounded-xl">
-              <div className="w-14 h-14 rounded-xl overflow-hidden bg-cyan-950/80 border border-cyan-400/40 flex items-center justify-center text-cyan-400 text-xl font-bold shadow-[0_0_15px_rgba(0,229,255,0.25)] shrink-0">
+          <div className="space-y-4">
+            <div className="flex items-center gap-4 bg-[#0B0B0E] border border-[#24242C] p-4 rounded-[2px]">
+              <div className="w-14 h-14 rounded-[2px] overflow-hidden bg-[#08080A] border border-[#383844] flex items-center justify-center text-white text-xl font-display shrink-0">
                 {avatar ? (
                   <img src={avatar} alt={name} className="w-full h-full object-cover" />
                 ) : (
-                  <span>{name.charAt(0).toUpperCase() || 'U'}</span>
+                  <span>{name.charAt(0).toUpperCase() || 'A'}</span>
                 )}
               </div>
               <div className="space-y-0.5">
-                <span className="text-[10px] text-zinc-400 uppercase tracking-widest">HUNTER IDENTITY</span>
-                <h2 className="text-base font-bold text-white tracking-wide">{name}</h2>
-                <div className="flex items-center gap-2 text-xs text-cyan-300">
+                <span className="text-[11px] text-zinc-400 font-display">Operator</span>
+                <h2 className="text-base font-display text-white">{name}</h2>
+                <div className="flex items-center gap-2 text-xs text-zinc-300 font-display tabular-nums">
                   <span>Age {calculatedAge}</span>
-                  <span className="text-zinc-600">•</span>
-                  <span className="text-amber-400 font-bold">Level 1</span>
-                  <span className="text-zinc-600">•</span>
-                  <span className="text-cyan-400">Rank E</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-400">Level 1</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Rank E</span>
                 </div>
               </div>
             </div>
 
-            {/* Active Missions */}
-            <div className="bg-[#101c30]/60 border border-cyan-500/20 p-3.5 rounded-xl space-y-2">
-              <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-bold block">
-                ACTIVE MISSIONS INITIALIZED
+            <div className="bg-[#0B0B0E] border border-[#24242C] p-3.5 rounded-[2px] space-y-2">
+              <span className="text-[11px] font-display text-zinc-400 block">
+                Initialized Missions
               </span>
-              <div className="space-y-1 text-xs">
+              <div className="space-y-1.5 text-xs">
                 {generatedMissions.current.map((m) => (
                   <div key={m.id} className="flex items-center justify-between text-zinc-200">
-                    <span className="flex items-center gap-1.5">
-                      <span>{m.icon}</span>
-                      <span className="font-semibold">{m.name}</span>
+                    <span className="flex items-center gap-2">
+                      {renderCategorySymbol(m.goalCategory)}
+                      <span className="font-medium">{m.name}</span>
                     </span>
-                    <span className="text-[10px] text-cyan-400 font-mono font-bold">ACTIVE</span>
+                    <span className="text-[11px] text-red-400 font-display">Active</span>
                   </div>
                 ))}
               </div>
             </div>
-
-            {/* Timeline status */}
-            <div className="flex items-center justify-between text-xs p-3 rounded-xl bg-[#101c30]/40 border border-cyan-500/15">
-              <span className="text-zinc-400">Life Timeline</span>
-              <span className="text-cyan-300 font-bold flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                Initialized
-              </span>
-            </div>
-          </div>
-
-          {/* Holographic Watermark */}
-          <div className="mt-6 pt-3 border-t border-cyan-500/15 flex items-center justify-between text-[9px] font-mono text-zinc-500 relative z-10">
-            <span>ARISE TACTICAL OS</span>
-            <span className="text-cyan-400 animate-pulse">SYNCHRONIZING DASHBOARD...</span>
           </div>
         </div>
       )}
 
-      {/* Hidden Native File Input for Gallery Selection */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1154,7 +1044,6 @@ export default function SystemInitialization({
         className="hidden"
       />
 
-      {/* Image Crop Modal */}
       {selectedRawImage && (
         <ImageCropModal
           imageSrc={selectedRawImage}

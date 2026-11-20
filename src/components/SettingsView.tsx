@@ -1,6 +1,17 @@
 import React, { useState } from 'react';
-import { AppState, Character, LifeCalendarSettings } from '../types';
-import { playSound } from '../utils/sound';
+import {
+  AppState,
+  Character,
+  LifeCalendarSettings,
+  SoundCategoryId,
+  SoundEventId
+} from '../types';
+import {
+  playSound,
+  normalizeSoundSettings,
+  SOUND_CATEGORY_LABELS,
+  SOUND_EVENT_META
+} from '../utils/sound';
 import { useTheme } from '../context/ThemeContext';
 import {
   Settings,
@@ -14,19 +25,19 @@ import {
   KeyRound,
   Check,
   Calendar,
-  Palette,
-  Eye,
-  BookOpen,
   Camera,
   Image as ImageIcon,
   RotateCcw,
   Trash2,
   CheckCircle2,
-  Sparkles
+  AlertCircle,
+  Sliders,
+  Play
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallPrompt';
 import { ProfileAvatar, DEFAULT_ARISE_AVATAR } from './ProfileAvatar';
 import { ImageCropModal } from './identity/ImageCropModal';
+import { CloudBackupCard } from './identity/CloudBackupCard';
 
 interface SettingsViewProps {
   settings: AppState['settings'];
@@ -37,8 +48,22 @@ interface SettingsViewProps {
   fullState: AppState;
   soundEnabled: boolean;
   onUpdateLifeCalendarSettings: (newSettings: Partial<LifeCalendarSettings>) => void;
-  onUpdateAvatar?: (newAvatar: string) => void;
+  onUpdateAvatar?: (newAvatar: string) => Promise<void> | void;
 }
+
+const SOUND_CATEGORIES: SoundCategoryId[] = ['interface', 'progression', 'operations', 'social'];
+const SOUND_EVENTS: SoundEventId[] = [
+  'click',
+  'missionStart',
+  'missionComplete',
+  'xpEarned',
+  'levelUp',
+  'achievement',
+  'allDailyComplete',
+  'dailyLogin',
+  'guildInvite',
+  'failure'
+];
 
 export default function SettingsView({
   settings,
@@ -57,12 +82,17 @@ export default function SettingsView({
   const [showPinConfirm, setShowPinConfirm] = useState(false);
   const [resetConfirm, setResetConfirm] = useState(false);
 
-  // System Identity photo management state
   const [selectedRawImage, setSelectedRawImage] = useState<string | null>(null);
   const [isCropOpen, setIsCropOpen] = useState(false);
   const [isAvatarScanning, setIsAvatarScanning] = useState(false);
   const [showScanConfirmation, setShowScanConfirmation] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [importFeedback, setImportFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [showAudioMatrix, setShowAudioMatrix] = useState(false);
+
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const soundConfig = normalizeSoundSettings(settings.soundEnabled, settings.soundSettings);
 
   const isCustomAvatar =
     character?.avatar &&
@@ -74,11 +104,13 @@ export default function SettingsView({
     if (!file) return;
 
     if (!file.type.match(/^image\/(jpeg|jpg|png|webp)$/i)) {
-      alert('Please select a valid image file (JPG, PNG, or WebP).');
+      setAvatarError('Select a valid JPG, PNG, or WebP image file.');
       playSound('failure', soundEnabled);
+      e.target.value = '';
       return;
     }
 
+    setAvatarError(null);
     const reader = new FileReader();
     reader.onload = (event) => {
       const result = event.target?.result as string;
@@ -91,12 +123,12 @@ export default function SettingsView({
     e.target.value = '';
   };
 
-  const handleCropComplete = (croppedDataUrl: string) => {
+  const handleCropComplete = async (croppedDataUrl: string) => {
+    if (onUpdateAvatar) {
+      await onUpdateAvatar(croppedDataUrl);
+    }
     setIsCropOpen(false);
     setSelectedRawImage(null);
-    if (onUpdateAvatar) {
-      onUpdateAvatar(croppedDataUrl);
-    }
     setIsAvatarScanning(true);
     setShowScanConfirmation(true);
     playSound('achievement', soundEnabled);
@@ -110,32 +142,81 @@ export default function SettingsView({
     }, 2400);
   };
 
-  const handleRemoveAvatar = () => {
+  const handleRemoveAvatar = async () => {
+    setAvatarError(null);
     playSound('click', soundEnabled);
     if (onUpdateAvatar) {
-      onUpdateAvatar(DEFAULT_ARISE_AVATAR);
+      await onUpdateAvatar(DEFAULT_ARISE_AVATAR);
     }
   };
 
-  const handleRestoreDefaultAvatar = () => {
+  const handleRestoreDefaultAvatar = async () => {
+    setAvatarError(null);
     playSound('click', soundEnabled);
     if (onUpdateAvatar) {
-      onUpdateAvatar(DEFAULT_ARISE_AVATAR);
+      await onUpdateAvatar(DEFAULT_ARISE_AVATAR);
     }
   };
 
-  // Sound toggle
-  const handleSoundToggle = () => {
-    const nextVal = !settings.soundEnabled;
-    onUpdateSettings({ soundEnabled: nextVal });
-    playSound('click', nextVal);
+  const handleMasterSoundToggle = () => {
+    const nextVal = !soundConfig.masterEnabled;
+    onUpdateSettings({
+      soundEnabled: nextVal,
+      soundSettings: {
+        ...soundConfig,
+        masterEnabled: nextVal
+      }
+    });
+    if (nextVal) {
+      playSound('click', true);
+    }
   };
 
-  // Secure PIN configuration
+  const handleVolumeChange = (volume: number) => {
+    onUpdateSettings({
+      soundSettings: {
+        ...soundConfig,
+        volume
+      }
+    });
+  };
+
+  const handleCategoryToggle = (category: SoundCategoryId) => {
+    const nextEnabled = !soundConfig.categories[category];
+    onUpdateSettings({
+      soundSettings: {
+        ...soundConfig,
+        categories: {
+          ...soundConfig.categories,
+          [category]: nextEnabled
+        }
+      }
+    });
+    if (nextEnabled) {
+      playSound('click', soundEnabled);
+    }
+  };
+
+  const handleEventToggle = (eventId: SoundEventId) => {
+    const nextEnabled = !soundConfig.events[eventId];
+    onUpdateSettings({
+      soundSettings: {
+        ...soundConfig,
+        events: {
+          ...soundConfig.events,
+          [eventId]: nextEnabled
+        }
+      }
+    });
+    if (nextEnabled) {
+      playSound(eventId, true);
+    }
+  };
+
   const handleSavePin = (e: React.FormEvent) => {
     e.preventDefault();
     if (pinInput.length !== 4 || isNaN(Number(pinInput))) {
-      setPinError('PIN must be exactly 4 numeric digits.');
+      setPinError('PIN must be 4 numeric digits.');
       playSound('failure', soundEnabled);
       return;
     }
@@ -152,7 +233,6 @@ export default function SettingsView({
     playSound('click', soundEnabled);
   };
 
-  // Export state to JSON file
   const handleExportJSON = () => {
     try {
       const dataStr = JSON.stringify(fullState, null, 2);
@@ -160,7 +240,7 @@ export default function SettingsView({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `workspace_backup_${Date.now()}.json`;
+      link.download = `arise_backup_${Date.now()}.json`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -171,23 +251,19 @@ export default function SettingsView({
     }
   };
 
-  // Export completed logs to CSV
   const handleExportCSV = () => {
     try {
       let csvContent = 'data:text/csv;charset=utf-8,';
       csvContent += 'Category,Amount Logged,Date\n';
-      
-      // Map XP History
+
       Object.keys(fullState.xpHistory).forEach(date => {
         csvContent += `XP Earned,${fullState.xpHistory[date]} XP,${date}\n`;
       });
 
-      // Map Fitness
       fullState.fitnessLogs.forEach(log => {
         csvContent += `Fitness reps,${log.pushups + log.pullups + log.squats} reps,${log.date}\n`;
       });
 
-      // Map Learning
       fullState.learningLogs.forEach(log => {
         csvContent += `Learning mins,${log.durationMinutes} mins,${log.date}\n`;
       });
@@ -195,7 +271,7 @@ export default function SettingsView({
       const encodedUri = encodeURI(csvContent);
       const link = document.createElement('a');
       link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `productivity_history_${Date.now()}.csv`);
+      link.setAttribute('download', `arise_history_${Date.now()}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -205,7 +281,6 @@ export default function SettingsView({
     }
   };
 
-  // Restore state from file selection
   const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -215,29 +290,29 @@ export default function SettingsView({
       try {
         const parsed = JSON.parse(event.target?.result as string);
         if (parsed && parsed.character) {
+          setImportFeedback({ type: 'success', text: 'Backup restored successfully.' });
           onImportState(parsed);
           playSound('levelUp', soundEnabled);
         } else {
-          alert('Invalid JSON workspace structure.');
+          setImportFeedback({ type: 'error', text: 'Invalid backup file structure.' });
           playSound('failure', soundEnabled);
         }
-      } catch (err) {
-        alert('Failed to read backup file.');
+      } catch {
+        setImportFeedback({ type: 'error', text: 'Could not read backup JSON file.' });
         playSound('failure', soundEnabled);
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
-  // Export life history chronicle
   const handleExportLifeHistory = () => {
     try {
-      const reflections = fullState.lifeReflections || {};
       const archive = fullState.lifeHistoryArchive || {};
       let chronicleText = "=========================================\n";
-      chronicleText += "         LIFETIME ARCHIVE CHRONICLE      \n";
+      chronicleText += "         ARISE LIFETIME CHRONICLE        \n";
       chronicleText += "=========================================\n\n";
-      
+
       Object.keys(archive).sort().forEach(date => {
         const log = archive[date];
         chronicleText += `DATE: ${date}\n`;
@@ -247,7 +322,7 @@ export default function SettingsView({
         if (log.completedQuests && log.completedQuests.length > 0) {
           chronicleText += `QUESTS COMPLETED:\n`;
           log.completedQuests.forEach(q => {
-            chronicleText += `  - [✓] ${q.text} (+${q.xpReward} XP)\n`;
+            chronicleText += `  - [x] ${q.text} (+${q.xpReward} XP)\n`;
           });
         }
         if (log.studyHours > 0) {
@@ -263,7 +338,7 @@ export default function SettingsView({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `life_chronicle_${Date.now()}.txt`;
+      link.download = `arise_chronicle_${Date.now()}.txt`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -276,46 +351,54 @@ export default function SettingsView({
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      {/* Title banner */}
-      <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 shadow-sm relative">
-        <h2 className="text-xs font-bold text-zinc-100 font-mono uppercase tracking-widest flex items-center gap-2">
-          <Settings className="w-4 h-4 text-cyan-400" />
-          SYSTEM CONFIGURATION CONTROL
-        </h2>
-        <p className="text-xs text-zinc-400 font-sans mt-1.5 font-normal">
-          Update sound preferences, configure security passcodes, export workspace logs, and manage offline data archives.
+      {/* Header */}
+      <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-6">
+        <div className="flex items-center gap-2.5">
+          <Settings className="w-4 h-4 text-red-500" />
+          <h1 className="text-lg font-display text-white">
+            System Configuration
+          </h1>
+        </div>
+        <p className="text-xs text-zinc-400 mt-1.5">
+          Manage cloud synchronization, operator identity, synthesized audio feedback, security locks, and local data archives.
         </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* ========================================================================= */}
-        {/* EDIT SYSTEM IDENTITY CARD */}
-        {/* ========================================================================= */}
-        <div className="md:col-span-2 bg-[#111B2D] border border-cyan-500/15 rounded-[14px] p-6 space-y-5 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-cyan-500/10 pb-4">
+        {/* Cloud Backup */}
+        <div className="md:col-span-2">
+          <CloudBackupCard
+            currentState={fullState}
+            onRestoreState={onImportState}
+            soundEnabled={soundEnabled}
+          />
+        </div>
+
+        {/* Operator Identity */}
+        <div className="md:col-span-2 bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#24242C] pb-4">
             <div>
-              <h3 className="text-xs font-mono font-bold text-zinc-100 uppercase tracking-widest flex items-center gap-2">
-                <Camera className="w-4 h-4 text-cyan-400" />
-                Edit System Identity
+              <h3 className="text-sm font-display text-white flex items-center gap-2">
+                <Camera className="w-4 h-4 text-red-500" />
+                <span>Operator Portrait</span>
               </h3>
-              <p className="text-xs text-zinc-400 font-sans mt-0.5">
-                Manage your biometric profile portrait and tactical System Identity. Updates across all views.
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Update your 3:4 portrait photograph across your profile and command console.
               </p>
             </div>
-            {isCustomAvatar ? (
-              <span className="text-[10px] font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-500/30 px-2.5 py-1 rounded-full flex items-center gap-1.5 self-start sm:self-auto">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                CUSTOM BIOMETRIC REGISTERED
-              </span>
-            ) : (
-              <span className="text-[10px] font-mono text-zinc-400 bg-[#101726] border border-cyan-500/10 px-2.5 py-1 rounded-full self-start sm:self-auto">
-                DEFAULT ARISE IDENTITY
-              </span>
-            )}
+            <span className={`text-xs font-display ${isCustomAvatar ? 'text-red-400' : 'text-zinc-400'}`}>
+              {isCustomAvatar ? 'Custom Portrait Active' : 'Default Mark'}
+            </span>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center gap-6 p-4 rounded-xl bg-[#101726]/70 border border-cyan-500/10">
-            {/* Live Profile Avatar with Scan & Glow */}
+          {avatarError && (
+            <div className="px-3.5 py-2.5 rounded-[2px] bg-red-950/40 border border-red-600/50 text-red-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
+              <span>{avatarError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-center gap-6 p-4 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
             <div className="relative shrink-0">
               <ProfileAvatar
                 character={character}
@@ -327,23 +410,21 @@ export default function SettingsView({
               />
             </div>
 
-            {/* Operator Info & HUD Scan Toast */}
-            <div className="flex-1 text-center sm:text-left space-y-2">
+            <div className="flex-1 text-center sm:text-left space-y-2.5">
               <div>
-                <h4 className="text-sm font-bold text-white tracking-tight">{character?.name || 'Operator'}</h4>
-                <p className="text-xs font-mono text-cyan-400/80">
-                  {character?.rank || 'Rank E'} • Level {character?.level || 1}
+                <h4 className="text-base font-display text-white">{character?.name || 'Operator'}</h4>
+                <p className="text-xs text-zinc-400 font-display tabular-nums">
+                  {character?.rank || 'Rank E'} · Level {character?.level || 1}
                 </p>
               </div>
 
               {showScanConfirmation && (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/90 border border-cyan-400 text-cyan-300 font-mono text-[10px] font-bold tracking-widest uppercase shadow-[0_0_20px_rgba(0,229,255,0.4)] animate-in fade-in duration-200">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>SYSTEM IDENTITY REGISTERED</span>
+                <div className="inline-flex items-center gap-1.5 text-xs font-display text-red-400">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Portrait Registered</span>
                 </div>
               )}
 
-              {/* Action Buttons: Change Photo, Remove Photo, Restore Default Avatar */}
               <div className="flex flex-wrap items-center gap-2.5 pt-1 justify-center sm:justify-start">
                 <button
                   type="button"
@@ -351,9 +432,9 @@ export default function SettingsView({
                     playSound('click', soundEnabled);
                     fileInputRef.current?.click();
                   }}
-                  className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-mono text-xs font-bold uppercase tracking-wider shadow-[0_0_20px_rgba(0,229,255,0.25)] flex items-center gap-2 transition-all cursor-pointer active:scale-95"
+                  className="px-4 py-2 rounded-[2px] bg-red-600 hover:bg-red-500 text-white font-display text-xs flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <ImageIcon className="w-4 h-4 text-black" />
+                  <ImageIcon className="w-3.5 h-3.5" />
                   <span>Change Photo</span>
                 </button>
 
@@ -361,19 +442,19 @@ export default function SettingsView({
                   <button
                     type="button"
                     onClick={handleRemoveAvatar}
-                    className="px-3.5 py-2 rounded-xl bg-[#090e1a] hover:bg-[#0f172a] border border-cyan-500/20 text-zinc-300 hover:text-rose-300 font-mono text-xs tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
+                    className="px-3.5 py-2 rounded-[2px] bg-[#121216] hover:bg-[#19191F] border border-[#24242C] text-zinc-300 hover:text-red-400 font-display text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                    <Trash2 className="w-3.5 h-3.5 text-red-500" />
                     <span>Remove Photo</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={handleRestoreDefaultAvatar}
-                    className="px-3.5 py-2 rounded-xl bg-[#090e1a] hover:bg-[#0f172a] border border-cyan-500/20 text-zinc-400 hover:text-zinc-200 font-mono text-xs tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
+                    className="px-3.5 py-2 rounded-[2px] bg-[#121216] hover:bg-[#19191F] border border-[#24242C] text-zinc-400 hover:text-white font-display text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Restore Default Avatar</span>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restore Default</span>
                   </button>
                 )}
               </div>
@@ -381,98 +462,210 @@ export default function SettingsView({
           </div>
         </div>
 
-        {/* Core settings form */}
-        <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 space-y-6 shadow-sm">
-          <h3 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
-            <Volume2 className="w-4 h-4 text-cyan-400" /> GENERAL PARAMETERS
-          </h3>
-
-          {/* Sound Trigger Toggle */}
-          <div className="flex justify-between items-center p-4 bg-[#101726] border border-cyan-500/10 rounded-[14px]">
-            <div>
-              <h4 className="text-xs font-bold font-mono uppercase text-zinc-200">System Sound FX</h4>
-              <p className="text-xs text-zinc-500 font-sans mt-0.5">Play dynamic audio alerts upon task completion</p>
+        {/* Audio & Display Controls */}
+        <div className="md:col-span-2 bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#24242C] pb-4">
+            <div className="flex items-center gap-2.5">
+              <Volume2 className="w-4 h-4 text-red-500" />
+              <div>
+                <h3 className="text-sm font-display text-white">Cinematic Audio Engine</h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Synthesized tactile tones calibrated for modern focus without intrusive arcade beeps.
+                </p>
+              </div>
             </div>
             <button
-              onClick={handleSoundToggle}
-              className={`p-3 rounded-xl border cursor-pointer transition-all ${
-                settings.soundEnabled
-                  ? 'bg-cyan-500/5 border-cyan-500/20 text-cyan-400'
-                  : 'bg-[#101726]/60 border-cyan-500/5 text-zinc-600'
+              type="button"
+              onClick={handleMasterSoundToggle}
+              className={`px-4 py-2 rounded-[2px] border font-display text-xs flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap ${
+                soundConfig.masterEnabled
+                  ? 'bg-red-600 border-red-600 text-white'
+                  : 'bg-[#0B0B0E] border-[#24242C] text-zinc-400 hover:text-white'
               }`}
             >
-              {settings.soundEnabled ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
+              {soundConfig.masterEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              <span>{soundConfig.masterEnabled ? 'Audio Enabled' : 'Audio Muted'}</span>
             </button>
           </div>
 
-          {/* Theme Preset Selector */}
-          <div className="space-y-2">
-            <div className="flex justify-between items-center">
-              <label className="block text-[9px] font-mono font-bold text-zinc-500 uppercase tracking-widest">VISUAL LAYOUT PRESET</label>
-              <span className="text-[9px] font-mono text-cyan-400 uppercase font-semibold">Active: {activeTheme.replace('-', ' ')}</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Master Volume & Interface Style */}
+            <div className="space-y-5">
+              <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] space-y-2.5">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="font-display text-zinc-300">Master Output Volume</span>
+                  <span className="font-display text-red-400 tabular-nums">{soundConfig.volume}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={soundConfig.volume}
+                  disabled={!soundConfig.masterEnabled}
+                  onChange={(e) => handleVolumeChange(parseInt(e.target.value, 10))}
+                  className="w-full disabled:opacity-40"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="font-display text-zinc-300">Interface Contrast Profile</span>
+                  <span className="text-zinc-400 font-display">{activeTheme}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-xs font-display">
+                  {([
+                    { id: 'dark-cyber', label: 'ARISE Core', desc: 'Default' },
+                    { id: 'neon-blue', label: 'Steel Graphite', desc: 'High Contrast' },
+                    { id: 'monarch-purple', label: 'Sovereign Slate', desc: 'Low Glare' }
+                  ] as const).map((preset) => {
+                    const isActive = activeTheme === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setTheme(preset.id);
+                          playSound('click', soundEnabled);
+                        }}
+                        className={`py-2.5 px-2 border rounded-[2px] cursor-pointer transition-colors text-center ${
+                          isActive
+                            ? 'bg-red-600 border-red-600 text-white'
+                            : 'bg-[#0B0B0E] border-[#24242C] text-zinc-400 hover:text-white hover:border-[#383844]'
+                        }`}
+                      >
+                        <span className="block text-[11px]">{preset.label}</span>
+                        <span className={`block text-[10px] font-sans ${isActive ? 'text-red-100' : 'text-zinc-500'}`}>
+                          {preset.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-xs font-mono">
-              {([
-                { id: 'dark-cyber', label: 'Dark Cyber', desc: 'Deep Navy & Cyan' },
-                { id: 'neon-blue', label: 'Neon Blue', desc: 'Obsidian & Blue' },
-                { id: 'monarch-purple', label: 'Monarch Purple', desc: 'Void & Purple' }
-              ] as const).map((preset) => {
-                const isActive = activeTheme === preset.id;
+
+            {/* Category & Individual Sound Controls */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-display text-zinc-300">Sound Categories</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAudioMatrix(!showAudioMatrix)}
+                  className="text-xs font-display text-red-400 hover:text-red-300 flex items-center gap-1 cursor-pointer"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>{showAudioMatrix ? 'Hide Individual Events' : 'Configure All 10 Events'}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {SOUND_CATEGORIES.map((cat) => {
+                  const meta = SOUND_CATEGORY_LABELS[cat];
+                  const active = soundConfig.categories[cat];
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      disabled={!soundConfig.masterEnabled}
+                      onClick={() => handleCategoryToggle(cat)}
+                      className={`p-3 rounded-[2px] border text-left transition-colors cursor-pointer disabled:opacity-40 ${
+                        active
+                          ? 'bg-[#0B0B0E] border-red-600/50 text-white'
+                          : 'bg-[#08080A] border-[#24242C] text-zinc-500'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-display">{meta.label}</span>
+                        <span className={`text-[10px] font-display ${active ? 'text-red-400' : 'text-zinc-600'}`}>
+                          {active ? 'ON' : 'OFF'}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-zinc-500 block mt-0.5 truncate">
+                        {meta.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {showAudioMatrix && (
+            <div className="pt-4 border-t border-[#24242C] grid grid-cols-1 sm:grid-cols-2 gap-2 animate-fadeIn">
+              {SOUND_EVENTS.map((ev) => {
+                const meta = SOUND_EVENT_META[ev];
+                const isOn = soundConfig.events[ev];
                 return (
-                  <button
-                    key={preset.id}
-                    onClick={() => {
-                      setTheme(preset.id);
-                      onUpdateSettings({ themeMode: preset.id });
-                      playSound('click', soundEnabled);
-                    }}
-                    className={`py-3 px-2 border rounded-xl font-bold uppercase tracking-wider cursor-pointer transition-all ${
-                      isActive
-                        ? 'bg-cyan-500 border-cyan-400 text-zinc-950 shadow-[0_0_12px_rgba(0,242,254,0.25)] scale-[1.02]'
-                        : 'bg-[#101726] border-cyan-500/10 text-zinc-400 hover:text-zinc-200 hover:border-cyan-500/25'
-                    }`}
+                  <div
+                    key={ev}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]"
                   >
-                    <div className="flex flex-col items-center gap-1">
-                      <span className="text-[10px] font-mono font-bold tracking-wider leading-tight">{preset.label}</span>
-                      <span className={`text-[8px] font-mono tracking-tight lowercase ${isActive ? 'text-zinc-900 font-semibold' : 'text-zinc-500'}`}>
-                        {preset.desc}
+                    <div className="min-w-0">
+                      <span className="text-xs font-display text-white block truncate">{meta.label}</span>
+                      <span className="text-[11px] text-zinc-500 capitalize">
+                        {meta.category}
                       </span>
                     </div>
-                  </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => playSound(ev, true)}
+                        disabled={!soundConfig.masterEnabled}
+                        className="p-1.5 rounded-[2px] bg-[#121216] border border-[#24242C] text-zinc-400 hover:text-white cursor-pointer disabled:opacity-40"
+                        title={`Test ${meta.label}`}
+                      >
+                        <Play className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!soundConfig.masterEnabled}
+                        onClick={() => handleEventToggle(ev)}
+                        className={`px-2.5 py-1 rounded-[2px] text-[11px] font-display cursor-pointer transition-colors disabled:opacity-40 ${
+                          isOn
+                            ? 'bg-red-600 text-white'
+                            : 'bg-[#121216] border border-[#24242C] text-zinc-500'
+                        }`}
+                      >
+                        {isOn ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
-          </div>
+          )}
         </div>
 
         {/* Security / PIN Panel */}
-        <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 space-y-4 shadow-sm">
-          <h3 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
-            <Shield className="w-4 h-4 text-cyan-400" /> CONSOLE SECURITY LOCK
+        <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-4">
+          <h3 className="text-sm font-display text-white flex items-center gap-2">
+            <Shield className="w-4 h-4 text-red-500" />
+            <span>Console Security Lock</span>
           </h3>
 
           {settings.pinLock ? (
-            <div className="p-4 bg-cyan-950/5 border border-cyan-500/15 rounded-xl space-y-3">
-              <div className="flex items-center gap-2 text-cyan-400 font-mono">
+            <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] space-y-3">
+              <div className="flex items-center gap-2 text-red-400 font-display text-xs">
                 <Lock className="w-4 h-4" />
-                <span className="text-xs font-bold uppercase tracking-wider">4-Digit PIN Security Active</span>
+                <span>4-Digit PIN Lock Active</span>
               </div>
-              <p className="text-xs text-zinc-400 leading-relaxed font-sans font-normal">
-                The workspace is secure. This passcode is required on application startup to unlock your logs and statistics.
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                This 4-digit passcode is required when launching ARISE to protect your operational records.
               </p>
               <button
                 onClick={handleRemovePin}
-                className="px-3 py-1.5 bg-red-950/10 border border-red-900/20 hover:border-red-500 text-red-400 rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors"
+                className="px-3.5 py-2 bg-[#121216] border border-red-600/40 hover:bg-red-600 hover:text-white text-red-400 rounded-[2px] text-xs font-display cursor-pointer transition-colors"
               >
-                Disable Security PIN
+                Disable PIN Lock
               </button>
             </div>
           ) : (
             <form onSubmit={handleSavePin} className="space-y-3">
-              <p className="text-xs text-zinc-400 leading-relaxed font-sans font-normal">
-                Protect your dashboard metrics by configuring a secure 4-digit local entrance PIN.
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Configure a 4-digit passcode to secure access to your local console.
               </p>
-              
+
               <div className="flex gap-2">
                 <input
                   type="password"
@@ -486,206 +679,189 @@ export default function SettingsView({
                     setPinError('');
                   }}
                   placeholder="0000"
-                  className="bg-[#101726] border border-cyan-500/10 px-3 py-2 rounded-xl text-zinc-100 focus:outline-none focus:border-cyan-500/30 text-sm font-mono w-32 tracking-widest text-center"
+                  className="bg-[#08080A] border border-[#24242C] px-3 py-2 rounded-[2px] text-white focus:outline-none focus:border-red-600 text-sm font-display w-32 tracking-widest text-center tabular-nums"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-cyan-500 hover:bg-cyan-400 text-zinc-950 text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer flex items-center gap-1.5 shrink-0 transition-all shadow-[0_0_10px_rgba(0,242,254,0.1)]"
+                  className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-display rounded-[2px] cursor-pointer flex items-center gap-1.5 shrink-0 transition-colors"
                 >
-                  <KeyRound className="w-3.5 h-3.5" /> Enable Lock
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Enable Lock</span>
                 </button>
               </div>
 
-              {pinError && <p className="text-red-400 text-[10px] font-mono uppercase tracking-wider">{pinError}</p>}
+              {pinError && <p className="text-red-400 text-xs font-display">{pinError}</p>}
               {showPinConfirm && (
-                <div className="text-cyan-400 text-xs font-mono flex items-center gap-1 animate-fadeIn uppercase tracking-wider font-bold">
-                  <Check className="w-3.5 h-3.5" /> Passcode Saved Successfully!
+                <div className="text-red-400 text-xs font-display flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>PIN Lock Enabled</span>
                 </div>
               )}
             </form>
           )}
         </div>
 
-        {/* Local Storage Offloading Backups */}
-        <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 space-y-4 shadow-sm">
-          <h3 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
-            <FileDown className="w-4 h-4 text-cyan-400" /> EXPORT & DATA ARCHIVE
+        {/* Export & Backup */}
+        <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-4">
+          <h3 className="text-sm font-display text-white flex items-center gap-2">
+            <FileDown className="w-4 h-4 text-red-500" />
+            <span>Export & Local Archive</span>
           </h3>
 
-          <p className="text-xs text-zinc-400 leading-relaxed font-sans font-normal">
-            Download raw progress and accomplishment records. Back them up locally or port them directly to secondary browsers.
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Download complete progress JSON backups or raw CSV history sheets for offline portability.
           </p>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
             <button
               onClick={handleExportJSON}
               disabled={!character}
-              className="flex items-center justify-center gap-2 py-2.5 bg-[#101726] hover:bg-[#101726]/80 border border-cyan-500/10 hover:border-cyan-500/20 text-zinc-200 rounded-xl cursor-pointer transition-colors disabled:opacity-40 font-mono font-bold uppercase tracking-wider"
+              className="flex items-center justify-center gap-2 py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-zinc-200 rounded-[2px] cursor-pointer transition-colors disabled:opacity-40 font-display"
             >
-              <FileDown className="w-4 h-4 text-cyan-400" />
+              <FileDown className="w-4 h-4 text-red-500" />
               <span>Export JSON</span>
             </button>
             <button
               onClick={handleExportCSV}
               disabled={!character}
-              className="flex items-center justify-center gap-2 py-2.5 bg-[#101726] hover:bg-[#101726]/80 border border-cyan-500/10 hover:border-cyan-500/20 text-zinc-200 rounded-xl cursor-pointer transition-colors disabled:opacity-40 font-mono font-bold uppercase tracking-wider"
+              className="flex items-center justify-center gap-2 py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-zinc-200 rounded-[2px] cursor-pointer transition-colors disabled:opacity-40 font-display"
             >
-              <FileDown className="w-4 h-4 text-cyan-400" />
+              <FileDown className="w-4 h-4 text-red-500" />
               <span>Export CSV</span>
             </button>
           </div>
 
-          {/* Import JSON Form */}
-          <div className="space-y-1.5 pt-2">
-            <span className="block text-[9px] font-mono font-bold text-zinc-500 uppercase tracking-widest">RESTORE WORKSPACE ENVIRONMENT</span>
-            <label className="flex items-center justify-center gap-2 w-full py-2.5 border-2 border-dashed border-cyan-500/10 hover:border-cyan-500/25 bg-[#101726]/20 hover:bg-[#101726]/40 rounded-xl cursor-pointer text-zinc-400 hover:text-zinc-200 transition-colors font-mono uppercase tracking-wider text-xs font-bold">
-              <FileUp className="w-4 h-4 text-cyan-400" />
+          <div className="space-y-2 pt-1">
+            <span className="block text-[11px] font-display text-zinc-400">Restore from JSON</span>
+            <label className="flex items-center justify-center gap-2 w-full py-2.5 border border-dashed border-[#383844] hover:border-red-600/60 bg-[#0B0B0E] rounded-[2px] cursor-pointer text-zinc-300 hover:text-white transition-colors font-display text-xs">
+              <FileUp className="w-4 h-4 text-red-500" />
               <span>Upload Backup File</span>
               <input type="file" accept=".json" onChange={handleImportJSON} className="hidden" />
             </label>
+            {importFeedback && (
+              <p className={`text-xs ${importFeedback.type === 'error' ? 'text-red-400' : 'text-zinc-200'}`}>
+                {importFeedback.text}
+              </p>
+            )}
           </div>
         </div>
 
-        {/* Life Calendar Parameters Card */}
-        <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 space-y-4 shadow-sm md:col-span-2">
-          <h3 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-cyan-400" /> LIFE CALENDAR PARAMETERS
+        {/* Life Calendar Settings */}
+        <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-4 md:col-span-2">
+          <h3 className="text-sm font-display text-white flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-red-500" />
+            <span>Life Calendar Parameters</span>
           </h3>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Lifespan & Date of Birth */}
             <div className="space-y-4">
               <div className="space-y-2">
-                <label className="block text-[9px] font-mono font-bold text-zinc-500 uppercase tracking-widest">EXPECTED LIFESPAN (YEARS)</label>
-                <div className="flex gap-2 items-center">
+                <label className="block text-xs font-display text-zinc-300">Expected Lifespan</label>
+                <div className="flex gap-3 items-center">
                   <input
                     type="range"
                     min={20}
                     max={120}
                     value={fullState.lifeCalendarSettings?.expectedLifespanYears || 60}
                     onChange={(e) => {
-                      onUpdateLifeCalendarSettings({ expectedLifespanYears: parseInt(e.target.value) });
+                      onUpdateLifeCalendarSettings({ expectedLifespanYears: parseInt(e.target.value, 10) });
                     }}
                     className="flex-1"
                   />
-                  <span className="text-sm font-mono font-bold text-cyan-400 w-16 text-right">{(fullState.lifeCalendarSettings?.expectedLifespanYears || 60)} YRS</span>
+                  <span className="text-sm font-display text-red-400 w-16 text-right tabular-nums">
+                    {(fullState.lifeCalendarSettings?.expectedLifespanYears || 60)} Yrs
+                  </span>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <label className="block text-[9px] font-mono font-bold text-zinc-500 uppercase tracking-widest">PRACTITIONER DATE OF BIRTH</label>
+                <label className="block text-xs font-display text-zinc-300">Date of Birth</label>
                 <input
                   type="date"
                   value={fullState.lifeCalendarSettings?.birthDate || '2007-04-17'}
                   onChange={(e) => {
                     onUpdateLifeCalendarSettings({ birthDate: e.target.value });
                   }}
-                  className="w-full bg-[#101726] border border-cyan-500/10 px-3 py-2 rounded-xl text-zinc-100 focus:outline-none focus:border-cyan-500/30 text-xs font-mono"
+                  className="w-full bg-[#08080A] border border-[#24242C] px-3 py-2 rounded-[2px] text-white focus:outline-none focus:border-red-600 text-xs font-display tabular-nums [color-scheme:dark]"
                 />
               </div>
             </div>
 
-            {/* Colors, Display Toggles & Chronicle Export */}
             <div className="space-y-4">
               <div className="space-y-2">
-                <label className="block text-[9px] font-mono font-bold text-zinc-500 uppercase tracking-widest">CALENDAR COLOR THEME</label>
-                <div className="flex gap-2">
-                  {(['cyan', 'emerald', 'amber', 'blue', 'rose'] as const).map((color) => {
-                    const isSelected = (fullState.lifeCalendarSettings?.themeColor || 'cyan') === color;
-                    const colorMap = {
-                      cyan: 'bg-cyan-500 border-cyan-400',
-                      emerald: 'bg-emerald-500 border-emerald-400',
-                      amber: 'bg-amber-500 border-amber-400',
-                      blue: 'bg-blue-500 border-blue-400',
-                      rose: 'bg-rose-500 border-rose-400'
-                    };
-                    return (
-                      <button
-                        key={color}
-                        onClick={() => {
-                          onUpdateLifeCalendarSettings({ themeColor: color });
-                        }}
-                        className={`w-6 h-6 rounded-full border-2 cursor-pointer transition-all ${
-                          isSelected ? 'scale-110 border-white shadow-lg' : 'border-transparent opacity-60 hover:opacity-100'
-                        } ${colorMap[color]}`}
-                        title={color.toUpperCase()}
-                      />
-                    );
-                  })}
+                <label className="block text-xs font-display text-zinc-300">Horizon Display Options</label>
+                <div className="flex flex-wrap gap-4 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={fullState.lifeCalendarSettings?.showStats !== false}
+                      onChange={(e) => {
+                        onUpdateLifeCalendarSettings({ showStats: e.target.checked });
+                      }}
+                      className="rounded-[2px] accent-red-600"
+                    />
+                    <span className="text-xs font-display text-zinc-300">Show Statistics</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={fullState.lifeCalendarSettings?.showMotivations !== false}
+                      onChange={(e) => {
+                        onUpdateLifeCalendarSettings({ showMotivations: e.target.checked });
+                      }}
+                      className="rounded-[2px] accent-red-600"
+                    />
+                    <span className="text-xs font-display text-zinc-300">Show Directives</span>
+                  </label>
                 </div>
-              </div>
-
-              <div className="flex gap-4">
-                <label className="flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={fullState.lifeCalendarSettings?.showStats !== false}
-                    onChange={(e) => {
-                      onUpdateLifeCalendarSettings({ showStats: e.target.checked });
-                    }}
-                    className="rounded border-cyan-500/20 text-cyan-500 focus:ring-0 bg-[#101726]"
-                  />
-                  <span className="text-[10px] font-mono font-bold text-zinc-400 uppercase">SHOW STATISTICS</span>
-                </label>
-
-                <label className="flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={fullState.lifeCalendarSettings?.showMotivations !== false}
-                    onChange={(e) => {
-                      onUpdateLifeCalendarSettings({ showMotivations: e.target.checked });
-                    }}
-                    className="rounded border-cyan-500/20 text-cyan-500 focus:ring-0 bg-[#101726]"
-                  />
-                  <span className="text-[10px] font-mono font-bold text-zinc-400 uppercase">SHOW DIRECTIVES</span>
-                </label>
               </div>
 
               <div className="pt-2">
                 <button
                   onClick={handleExportLifeHistory}
-                  className="w-full flex items-center justify-center gap-2 py-2 bg-[#101726] hover:bg-[#101726]/80 border border-cyan-500/10 hover:border-cyan-500/20 text-zinc-200 rounded-xl cursor-pointer transition-colors text-xs font-mono font-bold uppercase tracking-wider"
+                  className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-zinc-200 rounded-[2px] cursor-pointer transition-colors text-xs font-display"
                 >
-                  <FileDown className="w-4 h-4 text-cyan-400" />
-                  <span>Download Life Chronicle</span>
+                  <FileDown className="w-4 h-4 text-red-500" />
+                  <span>Download Life Chronicle (.txt)</span>
                 </button>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Android PWA Installation */}
         <PWAInstallButton variant="settings" soundEnabled={soundEnabled} />
 
-        {/* Hard Reset System Progress */}
-        <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 space-y-4 shadow-sm">
-          <h3 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest flex items-center gap-2">
-            <RefreshCw className="w-4 h-4 text-red-400" /> TELEMETRY PURGE ZONE
+        {/* Reset Danger Zone */}
+        <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-4">
+          <h3 className="text-sm font-display text-white flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-red-500" />
+            <span>Reset Workspace Data</span>
           </h3>
 
-          <p className="text-xs text-zinc-400 leading-relaxed font-sans font-normal">
-            Permanently clear all task counts, unboxing statistics, level progressions, and customized titles. This reset is instant and completely irreversible.
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Permanently erase local progression, completed logs, titles, and inventory records on this browser. This cannot be undone.
           </p>
 
           {resetConfirm ? (
             <div className="space-y-3 animate-fadeIn">
-              <p className="text-xs text-red-400 font-mono font-bold uppercase animate-pulse">Confirm delete of all metrics?</p>
+              <p className="text-xs text-red-400 font-display">Confirm permanent reset of local progress?</p>
               <div className="flex gap-2">
                 <button
                   onClick={() => {
                     onResetProgress();
                     setResetConfirm(false);
                   }}
-                  className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer transition-all"
+                  className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-display rounded-[2px] cursor-pointer transition-colors"
                 >
-                  Yes, Erase Environment
+                  Confirm Reset
                 </button>
                 <button
                   onClick={() => {
                     setResetConfirm(false);
                     playSound('click', soundEnabled);
                   }}
-                  className="px-4 py-2 bg-[#101726] border border-cyan-500/10 hover:border-cyan-500/20 text-zinc-200 text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer transition-all"
+                  className="px-4 py-2 bg-[#0B0B0E] border border-[#24242C] text-zinc-300 hover:text-white text-xs font-display rounded-[2px] cursor-pointer transition-colors"
                 >
                   Cancel
                 </button>
@@ -697,15 +873,14 @@ export default function SettingsView({
                 setResetConfirm(true);
                 playSound('failure', soundEnabled);
               }}
-              className="w-full py-2.5 bg-red-950/10 border border-red-900/30 hover:border-red-500 hover:bg-red-950/20 text-red-400 text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer transition-colors"
+              className="w-full py-2.5 bg-[#0B0B0E] border border-red-600/40 hover:bg-red-600 hover:text-white text-red-400 text-xs font-display rounded-[2px] cursor-pointer transition-colors"
             >
-              Reset Entire Workspace
+              Reset Local Workspace
             </button>
           )}
         </div>
       </div>
 
-      {/* Hidden Native File Input for Gallery Photo Selection */}
       <input
         ref={fileInputRef}
         type="file"
@@ -714,7 +889,6 @@ export default function SettingsView({
         className="hidden"
       />
 
-      {/* Circular Image Crop Modal */}
       {selectedRawImage && (
         <ImageCropModal
           imageSrc={selectedRawImage}

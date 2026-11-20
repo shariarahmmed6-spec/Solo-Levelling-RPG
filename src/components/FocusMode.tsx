@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Timer, Zap, Play, Square, Pause, Flame, ShieldAlert, Sparkles, CheckCircle } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Play, Square, Pause, ShieldAlert, CheckCircle2 } from 'lucide-react';
 import { playSound } from '../utils/sound';
 
 interface FocusModeProps {
@@ -8,23 +8,34 @@ interface FocusModeProps {
 }
 
 export default function FocusMode({ onCompleteSession, soundEnabled }: FocusModeProps) {
-  const [duration, setDuration] = useState<number>(25); // minutes
-  const [timeLeft, setTimeLeft] = useState<number>(25 * 60); // seconds
+  const [duration, setDuration] = useState<number>(25);
+  const [timeLeft, setTimeLeft] = useState<number>(25 * 60);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [isCompleted, setIsCompleted] = useState<boolean>(false);
   const [rewardsCollected, setRewardsCollected] = useState<{ xp: number; coins: number } | null>(null);
 
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Synced state when duration changes
+  const handleFinished = useCallback(() => {
+    setIsRunning(false);
+    setIsPaused(false);
+    setIsCompleted(true);
+
+    const xpReward = duration * 2 + 10;
+    const coinsReward = duration;
+
+    setRewardsCollected({ xp: xpReward, coins: coinsReward });
+    onCompleteSession(duration, xpReward, coinsReward);
+    playSound('levelUp', soundEnabled);
+  }, [duration, onCompleteSession, soundEnabled]);
+
   useEffect(() => {
     if (!isRunning && !isPaused) {
       setTimeLeft(duration * 60);
     }
   }, [duration, isRunning, isPaused]);
 
-  // Core countdown ticker
   useEffect(() => {
     if (isRunning) {
       timerRef.current = setInterval(() => {
@@ -36,21 +47,21 @@ export default function FocusMode({ onCompleteSession, soundEnabled }: FocusMode
           return prev - 1;
         });
       }, 1000);
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
+    } else if (timerRef.current) {
+      clearInterval(timerRef.current);
     }
 
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [isRunning]);
+  }, [isRunning, handleFinished]);
 
   const handleStart = () => {
     setIsRunning(true);
     setIsPaused(false);
     setIsCompleted(false);
     setRewardsCollected(null);
-    playSound('click', soundEnabled);
+    playSound('missionStart', soundEnabled);
   };
 
   const handlePause = () => {
@@ -66,45 +77,33 @@ export default function FocusMode({ onCompleteSession, soundEnabled }: FocusMode
     playSound('failure', soundEnabled);
   };
 
-  const handleFinished = () => {
-    setIsRunning(false);
-    setIsPaused(false);
-    setIsCompleted(true);
-    
-    // Calculate rewards: 2 XP per focus minute, 1 Coin per focus minute
-    const xpReward = duration * 2 + 10; // base + bonus
-    const coinsReward = duration;
-
-    setRewardsCollected({ xp: xpReward, coins: coinsReward });
-    onCompleteSession(duration, xpReward, coinsReward);
-    playSound('levelUp', soundEnabled);
-  };
-
   const formatTime = (totalSeconds: number) => {
     const mins = Math.floor(totalSeconds / 60);
     const secs = totalSeconds % 60;
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const percentLeft = (timeLeft / (duration * 60)) * 100;
+  const percentLeft = (timeLeft / Math.max(1, duration * 60)) * 100;
+  const circumference = 2 * Math.PI * 44;
 
   return (
-    <div className="space-y-6 animate-fadeIn">
-      {/* Overview Block */}
-      <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-6 shadow-sm relative overflow-hidden">
-        <div className="flex flex-col md:flex-row gap-4 justify-between items-start md:items-center relative z-10">
-          <div>
-            <h2 className="text-xs font-bold text-zinc-100 font-mono uppercase tracking-widest">
-              DEEP WORK FOCUS CONSOLE
+    <div className="space-y-6">
+      {/* Header & Interval Selectors */}
+      <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6">
+        <div className="flex flex-col md:flex-row gap-4 justify-between items-start md:items-center">
+          <div className="space-y-1">
+            <h2 className="font-display text-lg text-[#FAFAFA] tracking-tight">
+              Deep Work Focus Console
             </h2>
-            <p className="text-xs text-zinc-400 font-sans mt-1.5 font-normal">
-              Establish high-intention cognitive focus. Track focused study intervals, exclude distractions, and build persistent mental discipline.
+            <p className="text-xs text-[#A1A1AA]">
+              Lock uninterrupted cognitive blocks. Eliminate distractions and accumulate verified discipline XP.
             </p>
           </div>
-          
-          <div className="flex gap-2 font-mono text-xs">
+
+          <div className="flex gap-1.5 font-mono text-xs shrink-0">
             {[15, 25, 45, 60].map((mins) => (
               <button
+                type="button"
                 key={mins}
                 disabled={isRunning || isPaused}
                 onClick={() => {
@@ -112,10 +111,10 @@ export default function FocusMode({ onCompleteSession, soundEnabled }: FocusMode
                   setTimeLeft(mins * 60);
                   playSound('click', soundEnabled);
                 }}
-                className={`px-3 py-1.5 rounded-xl border text-xs font-bold uppercase tracking-wider cursor-pointer transition-all ${
+                className={`min-h-[44px] px-4 py-2 rounded-[2px] border text-xs font-semibold uppercase tracking-wider cursor-pointer transition-colors tabular-nums ${
                   duration === mins
-                    ? 'bg-cyan-500 border-cyan-400 text-zinc-950 shadow-[0_0_10px_rgba(0,242,254,0.1)]'
-                    : 'bg-[#101726] border-cyan-500/10 text-zinc-400 hover:text-zinc-200 disabled:opacity-45'
+                    ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
+                    : 'bg-[#0B0B0E] border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40'
                 }`}
               >
                 {mins}M
@@ -125,130 +124,134 @@ export default function FocusMode({ onCompleteSession, soundEnabled }: FocusMode
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {/* Modern Minimal Circular Dial */}
-        <div className="md:col-span-2 bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-8 flex flex-col items-center justify-center min-h-[400px] shadow-inner relative">
-          
-          {/* Circular Countdown Gauge */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {/* Precision Countdown Gauge */}
+        <div className="md:col-span-2 bg-[#121216] border border-[#24242C] rounded-[2px] p-8 flex flex-col items-center justify-center min-h-[400px]">
           <div className="relative w-64 h-64 flex items-center justify-center select-none">
-            {/* Background circle SVG track */}
             <svg className="absolute w-full h-full -rotate-90" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="44" fill="none" stroke="#101726" strokeWidth="2.5" />
+              <circle cx="50" cy="50" r="44" fill="none" stroke="#24242C" strokeWidth="2.5" />
               <circle
                 cx="50"
                 cy="50"
                 r="44"
                 fill="none"
-                stroke="#00F2FE"
+                stroke="#DC2626"
                 strokeWidth="3"
-                strokeDasharray="276"
-                strokeDashoffset={276 - (276 * percentLeft) / 100}
-                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={circumference - (circumference * percentLeft) / 100}
+                strokeLinecap="butt"
                 className="transition-all duration-300"
               />
             </svg>
 
-            {/* Middle countdown letters */}
-            <div className="text-center space-y-1 relative z-10">
-              <span className="text-[10px] font-mono text-zinc-500 tracking-widest uppercase block font-bold">
-                {isRunning ? 'INTERVAL ACTIVE' : isPaused ? 'TIMER PAUSED' : 'READY'}
+            <div className="text-center space-y-1.5 relative z-10">
+              <span className="text-[10px] font-mono text-[#71717A] tracking-[0.16em] uppercase block">
+                {isRunning ? 'Interval Active' : isPaused ? 'Timer Paused' : 'Standby'}
               </span>
-              <h1 className="text-5xl font-bold font-mono tracking-tight text-zinc-50">
+              <h1 className="font-display text-5xl text-[#FAFAFA] tracking-tight tabular-nums">
                 {formatTime(timeLeft)}
               </h1>
               {isRunning && (
-                <span className="text-[10px] font-mono text-cyan-400 uppercase tracking-widest block font-bold animate-pulse mt-1">
-                  SHIELD ACTIVE
+                <span className="text-[10px] font-mono text-[#DC2626] uppercase tracking-[0.16em] block font-semibold">
+                  Focus Shield Locked
                 </span>
               )}
             </div>
           </div>
 
-          {/* Controls Bar */}
-          <div className="flex gap-4 mt-8 relative z-10">
+          <div className="flex flex-wrap justify-center gap-3 mt-8">
             {!isRunning && !isPaused && (
               <button
+                type="button"
                 onClick={handleStart}
-                className="flex items-center gap-2 px-6 py-2.5 bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold text-xs uppercase tracking-wider rounded-xl cursor-pointer shadow-[0_0_15px_rgba(0,242,254,0.1)] transition-all"
+                className="min-h-[44px] flex items-center gap-2 px-7 py-2.5 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-mono font-semibold text-xs uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>START FOCUS</span>
+                <span>Start Focus</span>
               </button>
             )}
 
             {isRunning && (
               <button
+                type="button"
                 onClick={handlePause}
-                className="flex items-center gap-2 px-6 py-2.5 bg-[#101726] hover:bg-[#101726]/80 text-zinc-200 border border-cyan-500/10 text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer transition-all"
+                className="min-h-[44px] flex items-center gap-2 px-6 py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] text-[#FAFAFA] border border-[#24242C] text-xs font-mono font-semibold uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors"
               >
                 <Pause className="w-4 h-4" />
-                <span>PAUSE</span>
+                <span>Pause</span>
               </button>
             )}
 
             {isPaused && (
               <button
+                type="button"
                 onClick={handleStart}
-                className="flex items-center gap-2 px-6 py-2.5 bg-[#101726] hover:bg-[#101726]/85 text-zinc-100 border border-cyan-500/10 text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer transition-all"
+                className="min-h-[44px] flex items-center gap-2 px-6 py-2.5 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] text-xs font-mono font-semibold uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors"
               >
-                <Play className="w-4 h-4" />
-                <span>RESUME</span>
+                <Play className="w-4 h-4 fill-current" />
+                <span>Resume</span>
               </button>
             )}
 
             {(isRunning || isPaused) && (
               <button
+                type="button"
                 onClick={handleStop}
-                className="flex items-center gap-2 px-4 py-2.5 bg-red-950/10 hover:bg-red-950/20 text-red-400 border border-red-900/30 rounded-xl text-xs font-bold uppercase tracking-wider cursor-pointer transition-all"
+                className="min-h-[44px] flex items-center gap-2 px-5 py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] text-[#EF4444] border border-[#DC2626]/50 rounded-[2px] text-xs font-mono font-semibold uppercase tracking-wider cursor-pointer transition-colors"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                <span>CANCEL</span>
+                <span>Abort</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Shield Status Panel */}
+        {/* Protocol & Rewards */}
         <div className="space-y-4">
-          <h3 className="text-xs font-mono font-bold text-zinc-500 uppercase tracking-widest">FOCUS PROTOCOLS</h3>
+          <h3 className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
+            Focus Protocol
+          </h3>
 
-          {/* Shield Status widget */}
-          <div className="bg-[#111B2D] border border-cyan-500/10 rounded-[14px] p-5 space-y-4 relative overflow-hidden">
-            <div className="flex items-start gap-3.5">
-              <ShieldAlert className={`w-5 h-5 shrink-0 mt-0.5 ${isRunning ? 'text-cyan-400 animate-pulse' : 'text-zinc-600'}`} />
+          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className={`w-5 h-5 shrink-0 mt-0.5 ${isRunning ? 'text-[#DC2626]' : 'text-[#71717A]'}`} />
               <div className="space-y-1">
-                <h4 className="text-xs font-bold uppercase text-zinc-300 font-mono tracking-wider">Intelligent Focus Shield</h4>
-                <p className="text-xs text-zinc-400 leading-relaxed font-sans font-normal">
+                <h4 className="text-xs font-semibold uppercase text-[#FAFAFA] font-mono tracking-wider">
+                  Cognitive Shield
+                </h4>
+                <p className="text-xs text-[#A1A1AA] leading-relaxed">
                   {isRunning
-                    ? 'All external phone alerts and ambient tabs are filtered during this Pomodoro block to maximize memory consolidation.'
-                    : 'Focus shield offline. Activate a countdown block to secure cognitive workflow stability.'}
+                    ? 'External notifications and non-essential switches are muted during this block to protect focus depth.'
+                    : 'Shield offline. Start an interval to lock cognitive execution.'}
                 </p>
               </div>
             </div>
 
-            {/* Active reward prediction info */}
-            <div className="border-t border-cyan-500/10 pt-3 flex justify-between items-center text-[9px] font-mono tracking-wider">
-              <span className="text-zinc-500">ESTIMATED YIELD:</span>
-              <span className="text-cyan-400 font-bold">+{duration * 2 + 10} XP / +{duration} Coins</span>
+            <div className="border-t border-[#24242C] pt-3 flex justify-between items-center text-[11px] font-mono tabular-nums">
+              <span className="text-[#71717A] uppercase tracking-wider">Projected Yield</span>
+              <span className="text-[#FAFAFA] font-semibold">
+                +{duration * 2 + 10} XP · +{duration} Coins
+              </span>
             </div>
           </div>
 
-          {/* Finished Session summary */}
           {isCompleted && rewardsCollected && (
-            <div className="bg-cyan-950/10 border border-cyan-500/25 rounded-[14px] p-5 space-y-3 animate-scaleUp">
+            <div className="bg-[#121216] border border-[#DC2626] rounded-[2px] p-5 space-y-3">
               <div className="flex items-center gap-2">
-                <CheckCircle className="w-4.5 h-4.5 text-cyan-400" />
-                <h4 className="text-xs font-bold uppercase text-cyan-400 tracking-wider font-mono">SESSION COMPLETED</h4>
+                <CheckCircle2 className="w-4 h-4 text-[#DC2626]" />
+                <h4 className="text-xs font-semibold uppercase text-[#FAFAFA] tracking-wider font-mono">
+                  Session Verified
+                </h4>
               </div>
-              <p className="text-xs text-zinc-300 leading-normal font-sans font-normal">
-                Outstanding concentration. Your focus shields held flawlessly. The productivity rewards have been successfully processed.
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                Interval completed without interruption. Discipline rewards credited to your profile.
               </p>
-              <div className="grid grid-cols-2 gap-2 text-xs font-mono pt-1">
-                <div className="bg-cyan-950/20 p-2.5 rounded-xl border border-cyan-500/20 text-cyan-400 font-bold text-center">
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
+                <div className="bg-[#0B0B0E] p-2.5 rounded-[2px] border border-[#24242C] text-[#DC2626] font-semibold text-center">
                   +{rewardsCollected.xp} XP
                 </div>
-                <div className="bg-amber-500/5 p-2.5 rounded-xl border border-amber-500/20 text-amber-500 font-bold text-center">
-                  +{rewardsCollected.coins} COINS
+                <div className="bg-[#0B0B0E] p-2.5 rounded-[2px] border border-[#24242C] text-[#FAFAFA] font-semibold text-center">
+                  +{rewardsCollected.coins} Coins
                 </div>
               </div>
             </div>

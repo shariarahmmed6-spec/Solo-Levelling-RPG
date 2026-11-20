@@ -1,191 +1,533 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Character, ProfileFrame } from '../../types';
-import { ALL_PROFILE_FRAMES } from '../../data/profileFramesData';
+import {
+  ALL_PROFILE_FRAMES,
+  DEFAULT_FRAME_ID,
+  FrameEligibilityContext,
+  evaluateFrameProgression,
+  getFrameById,
+  isFrameCoinPurchasable,
+  isFrameOwned
+} from '../../data/profileFramesData';
 import { ProfileAvatar } from '../ProfileAvatar';
 import { playSound } from '../../utils/sound';
-import { Shield, Check, Lock, Coins, Sparkles, User, Award, Flame } from 'lucide-react';
+import {
+  Check,
+  Lock,
+  Coins,
+  Shield,
+  X,
+  AlertCircle,
+  CheckCircle2,
+  Eye,
+  Loader2,
+  Award
+} from 'lucide-react';
+
+export interface FrameActionResult {
+  success: boolean;
+  error?: string;
+  alreadyUnlocked?: boolean;
+}
 
 interface ProfileFramesViewProps {
   character: Character;
-  onEquipFrame: (frameId: string) => void;
-  onUnlockFrameWithCoins: (frameId: string, cost: number) => void;
+  onEquipFrame: (frameId: string) => Promise<FrameActionResult> | FrameActionResult | void;
+  onUnlockFrameWithCoins: (
+    frameId: string,
+    cost: number
+  ) => Promise<FrameActionResult> | FrameActionResult | void;
+  onClaimProgressionFrame?: (
+    frameId: string
+  ) => Promise<FrameActionResult> | FrameActionResult | void;
   unlockedFrames: string[];
   soundEnabled: boolean;
   totalFragmentsCollected: number;
   streakDays: number;
+  longestStreakDays?: number;
+  founderClaimed?: boolean;
+  allLegacyRelicsUnlocked?: boolean;
 }
 
 export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
   character,
   onEquipFrame,
   onUnlockFrameWithCoins,
+  onClaimProgressionFrame,
   unlockedFrames,
   soundEnabled,
   totalFragmentsCollected,
-  streakDays
+  streakDays,
+  longestStreakDays = 0,
+  founderClaimed = false,
+  allLegacyRelicsUnlocked = false
 }) => {
-  const equippedFrameId = character.equippedFrame || 'frame_default';
+  const equippedFrameId = character.equippedFrame || DEFAULT_FRAME_ID;
   const [previewFrameId, setPreviewFrameId] = useState<string>(equippedFrameId);
   const [confirmModal, setConfirmModal] = useState<ProfileFrame | null>(null);
+  const [busyFrameId, setBusyFrameId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(null);
+  const actionGuardRef = useRef(false);
 
-  // Determine if a frame is unlocked
-  const isFrameUnlocked = (frame: ProfileFrame): boolean => {
-    if (frame.id === 'frame_default') return true;
-    if (unlockedFrames.includes(frame.id)) return true;
-    if (frame.unlockType === 'level' && frame.requiredLevel && character.level >= frame.requiredLevel) return true;
-    if (frame.unlockType === 'streak' && frame.requiredStreak && streakDays >= frame.requiredStreak) return true;
-    if (frame.unlockType === 'fragments' && totalFragmentsCollected >= 100) return true;
-    return false;
+  // Keep preview synced when the active equipped frame updates
+  useEffect(() => {
+    setPreviewFrameId(equippedFrameId);
+  }, [equippedFrameId]);
+
+  // Close confirmation modal on Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && confirmModal && !busyFrameId) {
+        setConfirmModal(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmModal, busyFrameId]);
+
+  const eligibilityCtx: FrameEligibilityContext = useMemo(
+    () => ({
+      level: character.level,
+      currentStreak: streakDays,
+      longestStreak: Math.max(streakDays, longestStreakDays),
+      discoveredFragments: totalFragmentsCollected,
+      founderClaimed,
+      allLegacyRelicsUnlocked
+    }),
+    [
+      character.level,
+      streakDays,
+      longestStreakDays,
+      totalFragmentsCollected,
+      founderClaimed,
+      allLegacyRelicsUnlocked
+    ]
+  );
+
+  const checkOwned = (frame: ProfileFrame): boolean => {
+    if (frame.id === 'frame_founder' && !founderClaimed) return false;
+    return isFrameOwned(frame.id, unlockedFrames);
   };
 
-  const handleEquip = (frameId: string) => {
-    playSound('buttonClick', soundEnabled);
-    onEquipFrame(frameId);
-    setPreviewFrameId(frameId);
-  };
+  const handleEquip = async (frame: ProfileFrame) => {
+    if (actionGuardRef.current || busyFrameId) return;
 
-  const handleBuy = (frame: ProfileFrame) => {
-    if (!frame.coinCost || character.coins < frame.coinCost) return;
-    playSound('achievement', soundEnabled);
-    onUnlockFrameWithCoins(frame.id, frame.coinCost);
-    onEquipFrame(frame.id);
+    if (!checkOwned(frame)) {
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'error',
+        text: `${frame.name} is locked. Unlock it before equipping.`
+      });
+      return;
+    }
+
+    if (equippedFrameId === frame.id) {
+      setPreviewFrameId(frame.id);
+      return;
+    }
+
+    actionGuardRef.current = true;
+    setBusyFrameId(frame.id);
+    setFeedback(null);
     setPreviewFrameId(frame.id);
-    setConfirmModal(null);
+
+    try {
+      const res = await onEquipFrame(frame.id);
+      if (res && !res.success) {
+        playSound('failure', soundEnabled);
+        setFeedback({
+          type: 'error',
+          text: res.error || `Could not equip ${frame.name}.`
+        });
+        return;
+      }
+
+      playSound('click', soundEnabled);
+      setFeedback({
+        type: 'success',
+        text: `${frame.name} equipped across your ARISE profile and Guild identity.`
+      });
+    } catch (err: any) {
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'error',
+        text: err?.message || `Failed to equip ${frame.name}.`
+      });
+    } finally {
+      actionGuardRef.current = false;
+      setBusyFrameId(null);
+    }
   };
 
-  const ownedFrames = ALL_PROFILE_FRAMES.filter(f => isFrameUnlocked(f));
-  const lockedFrames = ALL_PROFILE_FRAMES.filter(f => !isFrameUnlocked(f));
+  const handleClaimProgression = async (frame: ProfileFrame) => {
+    if (actionGuardRef.current || busyFrameId) return;
+
+    const evalRes = evaluateFrameProgression(frame, eligibilityCtx);
+    if (!evalRes.eligible) {
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'info',
+        text: evalRes.requirementError || `Requirement not met: ${frame.unlockRequirement}`
+      });
+      return;
+    }
+
+    if (!onClaimProgressionFrame) {
+      await handleEquip(frame);
+      return;
+    }
+
+    actionGuardRef.current = true;
+    setBusyFrameId(frame.id);
+    setFeedback(null);
+
+    try {
+      const res = await onClaimProgressionFrame(frame.id);
+      if (res && !res.success) {
+        playSound('failure', soundEnabled);
+        setFeedback({
+          type: 'error',
+          text: res.error || `Could not claim ${frame.name}.`
+        });
+        return;
+      }
+      playSound('achievement', soundEnabled);
+      setPreviewFrameId(frame.id);
+      setFeedback({
+        type: 'success',
+        text: `${frame.name} unlocked and added to your owned Identity Frames.`
+      });
+    } catch (err: any) {
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'error',
+        text: err?.message || `Failed to claim ${frame.name}.`
+      });
+    } finally {
+      actionGuardRef.current = false;
+      setBusyFrameId(null);
+    }
+  };
+
+  const handleOpenCoinUnlock = (frame: ProfileFrame) => {
+    setPreviewFrameId(frame.id);
+
+    if (checkOwned(frame)) {
+      void handleEquip(frame);
+      return;
+    }
+
+    if (!isFrameCoinPurchasable(frame) || typeof frame.coinCost !== 'number') {
+      const evalRes = evaluateFrameProgression(frame, eligibilityCtx);
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'info',
+        text: evalRes.requirementError || `${frame.name} requires: ${frame.unlockRequirement}.`
+      });
+      return;
+    }
+
+    if (character.coins < frame.coinCost) {
+      const shortfall = frame.coinCost - character.coins;
+      playSound('failure', soundEnabled);
+      setFeedback({
+        type: 'error',
+        text: `Insufficient Coins: ${shortfall.toLocaleString()} more Coins required to unlock ${frame.name} (${frame.coinCost.toLocaleString()} Coins).`
+      });
+      return;
+    }
+
+    playSound('click', soundEnabled);
+    setFeedback(null);
+    setConfirmModal(frame);
+  };
+
+  const handleConfirmPurchase = async (frame: ProfileFrame) => {
+    if (actionGuardRef.current || busyFrameId) return;
+    if (!frame.coinCost) return;
+
+    if (checkOwned(frame)) {
+      setConfirmModal(null);
+      setFeedback({
+        type: 'info',
+        text: `${frame.name} is already owned. No coins were deducted.`
+      });
+      return;
+    }
+
+    if (character.coins < frame.coinCost) {
+      const shortfall = frame.coinCost - character.coins;
+      playSound('failure', soundEnabled);
+      setConfirmModal(null);
+      setFeedback({
+        type: 'error',
+        text: `Insufficient Coins: ${shortfall.toLocaleString()} more Coins required to unlock ${frame.name}.`
+      });
+      return;
+    }
+
+    actionGuardRef.current = true;
+    setBusyFrameId(frame.id);
+    setFeedback(null);
+
+    try {
+      const res = await onUnlockFrameWithCoins(frame.id, frame.coinCost);
+      if (res && !res.success) {
+        playSound('failure', soundEnabled);
+        setConfirmModal(null);
+        setFeedback({
+          type: 'error',
+          text: res.error || `Could not unlock ${frame.name}. No coins were deducted.`
+        });
+        return;
+      }
+
+      setConfirmModal(null);
+      setPreviewFrameId(frame.id);
+      setFeedback({
+        type: 'success',
+        text: res?.alreadyUnlocked
+          ? `${frame.name} is already unlocked. Select EQUIP to activate.`
+          : `${frame.name} unlocked for ${frame.coinCost.toLocaleString()} Coins and equipped.`
+      });
+    } catch (err: any) {
+      playSound('failure', soundEnabled);
+      setConfirmModal(null);
+      setFeedback({
+        type: 'error',
+        text: err?.message || 'Transaction failed. No coins were deducted.'
+      });
+    } finally {
+      actionGuardRef.current = false;
+      setBusyFrameId(null);
+    }
+  };
+
+  const ownedFrames = ALL_PROFILE_FRAMES.filter((f) => checkOwned(f));
+  const lockedFrames = ALL_PROFILE_FRAMES.filter((f) => !checkOwned(f));
+
+  const previewFrame = getFrameById(previewFrameId);
+  const previewIsOwned = checkOwned(previewFrame);
+  const previewEval = evaluateFrameProgression(previewFrame, eligibilityCtx);
+  const previewIsEquipped = previewFrame.id === equippedFrameId;
 
   return (
     <div className="space-y-6">
-      {/* Header with Live Avatar Frame Preview */}
-      <div className="flex flex-col lg:flex-row items-center justify-between gap-6 p-6 rounded-2xl bg-[#111B2D] border border-cyan-500/25 shadow-[0_0_20px_rgba(0,242,254,0.06)]">
-        <div className="flex items-center gap-5">
-          {/* Live Preview Avatar */}
-          <div className="relative">
-            <ProfileAvatar
-              character={character}
-              frameId={previewFrameId}
-              size="xl"
-              showRankBadge={true}
-            />
-          </div>
+      {/* Live Avatar Preview Banner */}
+      <div className="p-6 rounded-[2px] bg-[#121216] border border-[#24242C] flex flex-col sm:flex-row items-center gap-6">
+        <div className="relative shrink-0">
+          <ProfileAvatar character={character} frameId={previewFrame.id} size="xl" />
+        </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-cyan-400 font-mono text-xs tracking-wider uppercase">
-              <Shield className="w-4 h-4" />
-              <span>Profile Frame Arsenal</span>
-            </div>
-            <h2 className="text-xl font-bold text-white tracking-wide">
-              {ALL_PROFILE_FRAMES.find(f => f.id === previewFrameId)?.name || 'Custom Frame'}
-            </h2>
-            <p className="text-xs text-zinc-400 max-w-md leading-relaxed">
-              {ALL_PROFILE_FRAMES.find(f => f.id === previewFrameId)?.description}
-            </p>
-            <div className="pt-1 text-[11px] font-mono text-cyan-400/80">
-              {previewFrameId === equippedFrameId ? '🟢 CURRENTLY EQUIPPED' : '👀 PREVIEWING ON AVATAR'}
-            </div>
+        <div className="flex-1 text-center sm:text-left space-y-2 min-w-0">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 font-mono text-[11px] uppercase tracking-[0.14em] text-[#DC2626] font-semibold">
+            <Shield className="w-3.5 h-3.5" />
+            <span>Identity Frame Preview</span>
+            <span className="text-[#383844]">·</span>
+            <span className="text-[#A1A1AA]">{previewFrame.rarity}</span>
+          </div>
+          <h2 className="font-display text-xl text-[#FAFAFA] tracking-tight">
+            {previewFrame.name}
+          </h2>
+          <p className="text-xs text-[#A1A1AA] max-w-lg leading-relaxed">
+            {previewFrame.description}
+          </p>
+
+          <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-3">
+            {previewIsEquipped ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0B0B0E] border border-[#DC2626] text-[#FAFAFA] font-mono text-[11px] font-semibold uppercase tracking-wider">
+                <Check className="w-3.5 h-3.5 text-[#DC2626]" />
+                <span>Currently Equipped</span>
+              </span>
+            ) : previewIsOwned ? (
+              <button
+                type="button"
+                disabled={busyFrameId !== null}
+                onClick={() => void handleEquip(previewFrame)}
+                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-[#FAFAFA] font-mono text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                {busyFrameId === previewFrame.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>Equip {previewFrame.name}</span>
+              </button>
+            ) : previewEval.eligible ? (
+              <button
+                type="button"
+                disabled={busyFrameId !== null}
+                onClick={() => void handleClaimProgression(previewFrame)}
+                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-[#FAFAFA] font-mono text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer"
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Claim Unlocked Frame</span>
+              </button>
+            ) : isFrameCoinPurchasable(previewFrame) && previewFrame.coinCost ? (
+              <button
+                type="button"
+                disabled={busyFrameId !== null}
+                onClick={() => handleOpenCoinUnlock(previewFrame)}
+                className="min-h-[38px] inline-flex items-center gap-2 px-4 py-1.5 rounded-[2px] bg-[#1A1A20] hover:bg-[#24242C] border border-[#DC2626]/60 text-[#FAFAFA] font-mono text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer tabular-nums"
+              >
+                <Coins className="w-3.5 h-3.5 text-[#DC2626]" />
+                <span>Unlock · {previewFrame.coinCost.toLocaleString()} Coins</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-[#A1A1AA] font-mono text-[11px] uppercase tracking-wider">
+                <Lock className="w-3.5 h-3.5 text-[#71717A]" />
+                <span>Previewing Locked · {previewEval.progressLabel || previewFrame.unlockRequirement}</span>
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Stats Summary & Coin Balance */}
-        <div className="flex flex-row lg:flex-col items-center lg:items-end gap-3 w-full lg:w-auto justify-between border-t lg:border-t-0 pt-4 lg:pt-0 border-cyan-500/10">
-          <div className="text-left lg:text-right">
-            <div className="text-[10px] font-mono text-zinc-400 uppercase tracking-wider">Frames Unlocked</div>
-            <div className="text-lg font-bold text-white font-mono">
-              {ownedFrames.length} <span className="text-zinc-500 text-xs">/ {ALL_PROFILE_FRAMES.length}</span>
+        <div className="px-4 py-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-center sm:text-right font-mono tabular-nums shrink-0 space-y-1">
+          <div>
+            <div className="text-[10px] text-[#71717A] uppercase tracking-wider">Unlocked Frames</div>
+            <div className="text-lg font-bold text-[#FAFAFA]">
+              {ownedFrames.length} <span className="text-xs text-[#71717A]">/ {ALL_PROFILE_FRAMES.length}</span>
             </div>
           </div>
-
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#090D18] border border-amber-500/30">
-            <Coins className="w-4 h-4 text-amber-400 animate-pulse" />
-            <span className="text-sm font-bold text-amber-400 font-mono">
-              {character.coins.toLocaleString()}
-            </span>
+          <div className="pt-1 border-t border-[#1E1E26] flex items-center justify-center sm:justify-end gap-1.5 text-xs text-[#A1A1AA]">
+            <Coins className="w-3.5 h-3.5 text-[#DC2626]" />
+            <span className="font-bold text-[#FAFAFA]">{character.coins.toLocaleString()}</span>
+            <span className="text-[10px] text-[#71717A]">COINS</span>
           </div>
         </div>
       </div>
 
-      {/* Owned Frames Section */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-mono font-bold text-cyan-400 uppercase tracking-wider flex items-center gap-2">
-            <Check className="w-4 h-4" />
-            <span>Unlocked Frames ({ownedFrames.length})</span>
-          </h3>
-          <span className="text-xs text-zinc-400 font-mono">Cosmetics provide pure identity & pride</span>
+      {/* Inline Status / Validation Feedback */}
+      {feedback && (
+        <div
+          role="status"
+          data-testid="frame-feedback"
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-[2px] border text-xs font-mono ${
+            feedback.type === 'error'
+              ? 'bg-[#121216] border-[#DC2626] text-[#FAFAFA]'
+              : feedback.type === 'success'
+              ? 'bg-[#121216] border-[#DC2626]/60 text-[#FAFAFA]'
+              : 'bg-[#121216] border-[#383844] text-[#A1A1AA]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {feedback.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-[#DC2626] shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#DC2626] shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss message"
+            className="text-[#71717A] hover:text-[#FAFAFA] p-1 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
+      )}
+
+      {/* Unlocked Frames */}
+      <div className="space-y-3">
+        <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#A1A1AA] font-semibold">
+          Unlocked Frames ({ownedFrames.length})
+        </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {ownedFrames.map((frame) => {
             const isEquipped = equippedFrameId === frame.id;
-            const isPreviewing = previewFrameId === frame.id;
+            const isPreviewed = previewFrame.id === frame.id;
+            const isBusy = busyFrameId === frame.id;
 
             return (
               <div
                 key={frame.id}
-                onClick={() => setPreviewFrameId(frame.id)}
-                className={`cursor-pointer p-4 rounded-xl border transition-all duration-200 flex flex-col justify-between ${
+                data-testid={`frame-card-${frame.id}`}
+                data-owned="true"
+                data-equipped={isEquipped ? 'true' : 'false'}
+                className={`p-4 rounded-[2px] bg-[#121216] border transition-colors flex flex-col justify-between gap-4 ${
                   isEquipped
-                    ? 'border-cyan-400 bg-[#111B2D] shadow-[0_0_15px_rgba(0,242,254,0.15)]'
-                    : isPreviewing
-                    ? 'border-cyan-500/50 bg-[#16233B]'
-                    : 'border-cyan-500/15 bg-[#101726]/90 hover:border-cyan-500/35 hover:bg-[#111B2D]'
+                    ? 'border-[#DC2626]'
+                    : isPreviewed
+                    ? 'border-[#FAFAFA]/60'
+                    : 'border-[#24242C] hover:border-[#383844]'
                 }`}
               >
-                <div className="flex items-start gap-3.5 mb-3">
+                <div className="flex items-start gap-4">
                   <ProfileAvatar
                     character={character}
                     frameId={frame.id}
                     size="md"
+                    isInteractive
+                    onClick={() => {
+                      playSound('click', soundEnabled);
+                      setPreviewFrameId(frame.id);
+                    }}
                   />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <h4 className="text-sm font-bold text-white truncate">
-                        {frame.name}
-                      </h4>
-                      <span
-                        className={`text-[9px] font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ml-2 shrink-0 ${
-                          frame.rarity === 'mythic'
-                            ? 'border-purple-500/60 bg-purple-500/10 text-purple-300'
-                            : frame.rarity === 'legendary'
-                            ? 'border-amber-500/60 bg-amber-500/10 text-amber-300'
-                            : frame.rarity === 'epic'
-                            ? 'border-red-500/60 bg-red-500/10 text-red-300'
-                            : frame.rarity === 'rare'
-                            ? 'border-blue-500/60 bg-blue-500/10 text-blue-300'
-                            : 'border-zinc-700 bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
                         {frame.rarity}
                       </span>
+                      {isEquipped && (
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#DC2626] font-semibold">
+                          Active
+                        </span>
+                      )}
                     </div>
-                    <p className="text-[11px] text-zinc-400 line-clamp-2 leading-relaxed">
+                    <h4 className="font-display text-sm text-[#FAFAFA] tracking-tight truncate">
+                      {frame.name}
+                    </h4>
+                    <p className="text-[11px] text-[#71717A] leading-relaxed line-clamp-2">
                       {frame.description}
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-cyan-500/10 flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-mono text-zinc-500">
-                    {frame.unlockRequirement}
-                  </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isEquipped || busyFrameId !== null}
+                    onClick={() => void handleEquip(frame)}
+                    className={`flex-1 min-h-[40px] py-2 px-3 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 ${
+                      isEquipped
+                        ? 'bg-[#0B0B0E] border border-[#DC2626]/60 text-[#DC2626] cursor-default'
+                        : 'bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-[#FAFAFA] cursor-pointer'
+                    }`}
+                  >
+                    {isBusy ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Equipping</span>
+                      </>
+                    ) : isEquipped ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Equipped</span>
+                      </>
+                    ) : (
+                      <span>Equip</span>
+                    )}
+                  </button>
 
-                  {isEquipped ? (
-                    <span className="px-3 py-1 rounded-lg text-[11px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 flex items-center gap-1">
-                      <Check className="w-3 h-3" /> Equipped
-                    </span>
-                  ) : (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleEquip(frame.id);
-                      }}
-                      className="px-3 py-1 rounded-lg text-[11px] font-mono font-bold uppercase bg-cyan-500 hover:bg-cyan-400 text-black transition-colors cursor-pointer"
-                    >
-                      Equip
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playSound('click', soundEnabled);
+                      setPreviewFrameId(frame.id);
+                    }}
+                    aria-label={`Preview ${frame.name}`}
+                    title={`Preview ${frame.name}`}
+                    className={`min-h-[40px] px-3 rounded-[2px] border font-mono text-xs uppercase tracking-wider transition-colors flex items-center justify-center cursor-pointer ${
+                      isPreviewed
+                        ? 'bg-[#1A1A20] border-[#FAFAFA]/60 text-[#FAFAFA]'
+                        : 'bg-[#0B0B0E] border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             );
@@ -193,98 +535,132 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
         </div>
       </div>
 
-      {/* Locked Frames Section */}
+      {/* Locked Frames */}
       {lockedFrames.length > 0 && (
-        <div className="space-y-3 pt-4 border-t border-cyan-500/10">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-mono font-bold text-zinc-400 uppercase tracking-wider flex items-center gap-2">
-              <Lock className="w-4 h-4 text-zinc-500" />
-              <span>Locked Frames ({lockedFrames.length})</span>
-            </h3>
-            <span className="text-xs text-zinc-500 font-mono">Unlock through rank, milestones, or coins</span>
-          </div>
+        <div className="space-y-3 pt-2">
+          <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#71717A] font-semibold">
+            Locked Frames ({lockedFrames.length})
+          </h3>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {lockedFrames.map((frame) => {
-              const canAfford = frame.coinCost ? character.coins >= frame.coinCost : false;
-              const isPreviewing = previewFrameId === frame.id;
+              const isPreviewed = previewFrame.id === frame.id;
+              const isCoinPurchasable = isFrameCoinPurchasable(frame);
+              const canAfford = isCoinPurchasable && character.coins >= (frame.coinCost || 0);
+              const evalRes = evaluateFrameProgression(frame, eligibilityCtx);
+              const isBusy = busyFrameId === frame.id;
 
               return (
                 <div
                   key={frame.id}
-                  onClick={() => setPreviewFrameId(frame.id)}
-                  className={`cursor-pointer p-4 rounded-xl border transition-all duration-200 flex flex-col justify-between opacity-85 hover:opacity-100 ${
-                    isPreviewing
-                      ? 'border-zinc-500 bg-[#16233B]'
-                      : 'border-zinc-800 bg-[#0A0F1A]/80 hover:border-zinc-700 hover:bg-[#101726]'
+                  data-testid={`frame-card-${frame.id}`}
+                  data-owned="false"
+                  data-equipped="false"
+                  className={`p-4 rounded-[2px] bg-[#121216] border transition-colors flex flex-col justify-between gap-4 ${
+                    isPreviewed ? 'border-[#FAFAFA]/60' : 'border-[#24242C] hover:border-[#383844]'
                   }`}
                 >
-                  <div className="flex items-start gap-3.5 mb-3">
-                    <div className="relative">
+                  <div className="flex items-start gap-4">
+                    <div className="relative shrink-0">
                       <ProfileAvatar
                         character={character}
                         frameId={frame.id}
                         size="md"
+                        isInteractive
+                        onClick={() => {
+                          playSound('click', soundEnabled);
+                          setPreviewFrameId(frame.id);
+                        }}
                       />
-                      <div className="absolute inset-0 bg-black/40 rounded-lg flex items-center justify-center">
-                        <Lock className="w-4 h-4 text-zinc-400" />
-                      </div>
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1.5 right-1.5 z-30 w-5 h-5 rounded-[2px] bg-[#0B0B0E]/90 border border-[#383844] flex items-center justify-center pointer-events-none"
+                      >
+                        <Lock className="w-3 h-3 text-[#A1A1AA]" />
+                      </span>
                     </div>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between mb-1">
-                        <h4 className="text-sm font-bold text-zinc-300 truncate">
-                          {frame.name}
-                        </h4>
-                        <span
-                          className={`text-[9px] font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ml-2 shrink-0 ${
-                            frame.rarity === 'mythic'
-                              ? 'border-purple-500/40 text-purple-400'
-                              : frame.rarity === 'legendary'
-                              ? 'border-amber-500/40 text-amber-400'
-                              : frame.rarity === 'epic'
-                              ? 'border-red-500/40 text-red-400'
-                              : frame.rarity === 'rare'
-                              ? 'border-blue-500/40 text-blue-400'
-                              : 'border-zinc-700 text-zinc-500'
-                          }`}
-                        >
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
                           {frame.rarity}
                         </span>
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">
+                          {evalRes.eligible ? 'Ready' : 'Locked'}
+                        </span>
                       </div>
-                      <p className="text-[11px] text-zinc-400 leading-relaxed">
-                        {frame.description}
+                      <h4 className="font-display text-sm text-[#FAFAFA] tracking-tight truncate">
+                        {frame.name}
+                      </h4>
+                      <p className="text-[11px] text-[#A1A1AA] font-mono leading-snug">
+                        {frame.unlockRequirement}
                       </p>
+                      {evalRes.progressLabel && frame.unlockType !== 'coins' && (
+                        <p className="text-[10px] text-[#71717A] font-mono uppercase tracking-wider">
+                          {evalRes.progressLabel}
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  <div className="pt-2.5 border-t border-zinc-800/80 flex flex-col gap-2">
-                    <div className="text-[10px] font-mono text-zinc-400 flex items-center gap-1.5">
-                      <Award className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>{frame.unlockRequirement}</span>
-                    </div>
-
-                    {frame.coinCost ? (
+                  <div className="flex items-center gap-2">
+                    {evalRes.eligible ? (
                       <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (canAfford) setConfirmModal(frame);
-                        }}
-                        disabled={!canAfford}
-                        className={`w-full py-1.5 px-3 rounded-lg text-xs font-mono font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
+                        type="button"
+                        disabled={busyFrameId !== null}
+                        onClick={() => void handleClaimProgression(frame)}
+                        className="flex-1 min-h-[40px] py-2 px-3 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-wider bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-[#FAFAFA] transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Award className="w-3.5 h-3.5" />
+                        )}
+                        <span>Claim Unlock</span>
+                      </button>
+                    ) : isCoinPurchasable && frame.coinCost ? (
+                      <button
+                        type="button"
+                        disabled={busyFrameId !== null}
+                        onClick={() => handleOpenCoinUnlock(frame)}
+                        className={`flex-1 min-h-[40px] py-2 px-3 rounded-[2px] font-mono text-xs font-semibold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 tabular-nums cursor-pointer ${
                           canAfford
-                            ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer'
-                            : 'bg-zinc-800/80 text-zinc-500 cursor-not-allowed border border-zinc-700'
+                            ? 'bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA]'
+                            : 'bg-[#0B0B0E] border border-[#24242C] hover:border-[#DC2626]/60 text-[#A1A1AA]'
                         }`}
                       >
-                        <Coins className="w-3.5 h-3.5" />
-                        <span>Acquire for {frame.coinCost.toLocaleString()} Coins</span>
+                        <Coins className="w-3.5 h-3.5 text-[#DC2626]" />
+                        <span>Unlock · {frame.coinCost.toLocaleString()}</span>
                       </button>
-                    ) : frame.unlockType === 'fragments' ? (
-                      <div className="text-center py-1.5 px-2 rounded-lg text-[10px] font-mono bg-purple-950/20 text-purple-300 border border-purple-500/20">
-                        {totalFragmentsCollected}/100 Fragments Found
-                      </div>
-                    ) : null}
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCoinUnlock(frame)}
+                        className="flex-1 min-h-[40px] py-2 px-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] hover:border-[#383844] text-[#71717A] font-mono text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>
+                          {frame.id === 'frame_founder' ? 'Founder Only' : 'Locked'}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playSound('click', soundEnabled);
+                        setPreviewFrameId(frame.id);
+                      }}
+                      aria-label={`Preview ${frame.name}`}
+                      title={`Preview ${frame.name}`}
+                      className={`min-h-[40px] px-3 rounded-[2px] border font-mono text-xs uppercase tracking-wider transition-colors flex items-center justify-center cursor-pointer ${
+                        isPreviewed
+                          ? 'bg-[#1A1A20] border-[#FAFAFA]/60 text-[#FAFAFA]'
+                          : 'bg-[#0B0B0E] border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA]'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               );
@@ -293,58 +669,90 @@ export const ProfileFramesView: React.FC<ProfileFramesViewProps> = ({
         </div>
       )}
 
-      {/* Confirmation Modal for Frame Purchase */}
-      {confirmModal && confirmModal.coinCost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="max-w-md w-full p-6 rounded-2xl bg-[#111B2D] border border-cyan-500/30 shadow-[0_0_30px_rgba(0,242,254,0.25)] space-y-5 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center gap-3 text-amber-400 font-mono text-sm tracking-wider uppercase">
-              <Shield className="w-5 h-5" />
-              <span>Acquire Profile Frame</span>
-            </div>
-
-            <div className="flex items-center gap-4">
-              <ProfileAvatar
-                character={character}
-                frameId={confirmModal.id}
-                size="lg"
-              />
+      {/* Coin Unlock Confirmation Modal */}
+      {confirmModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-frame-unlock-title"
+          onClick={() => {
+            if (!busyFrameId) setConfirmModal(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-[2px] bg-[#121216] border border-[#24242C] p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between">
               <div>
-                <h3 className="text-lg font-bold text-white">
+                <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#DC2626] font-semibold">
+                  Confirm Frame Unlock
+                </div>
+                <h3
+                  id="confirm-frame-unlock-title"
+                  className="font-display text-lg text-[#FAFAFA] tracking-tight mt-1"
+                >
                   {confirmModal.name}
                 </h3>
-                <p className="text-xs text-zinc-400">
-                  {confirmModal.description}
-                </p>
               </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#090D18] border border-cyan-500/15 space-y-2">
-              <div className="flex justify-between text-xs font-mono">
-                <span className="text-zinc-400">Current Coins:</span>
-                <span className="text-white font-bold">{character.coins.toLocaleString()} Coins</span>
-              </div>
-              <div className="flex justify-between text-xs font-mono">
-                <span className="text-zinc-400">Frame Cost:</span>
-                <span className="text-amber-400 font-bold">-{confirmModal.coinCost.toLocaleString()} Coins</span>
-              </div>
-              <div className="pt-2 border-t border-zinc-800 flex justify-between text-xs font-mono">
-                <span className="text-zinc-400">Remaining Coins:</span>
-                <span className="text-cyan-400 font-bold">{(character.coins - confirmModal.coinCost).toLocaleString()} Coins</span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
               <button
+                type="button"
+                disabled={busyFrameId !== null}
                 onClick={() => setConfirmModal(null)}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-mono font-bold uppercase tracking-wider bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors"
+                aria-label="Close confirmation dialog"
+                className="p-1.5 text-[#71717A] hover:text-[#FAFAFA] cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex justify-center py-2">
+              <ProfileAvatar character={character} frameId={confirmModal.id} size="lg" />
+            </div>
+
+            <div className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] space-y-2 text-xs font-mono tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[#71717A] uppercase">Cost</span>
+                <span className="text-[#FAFAFA] font-semibold">
+                  {(confirmModal.coinCost || 0).toLocaleString()} Coins
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#71717A] uppercase">Current Balance</span>
+                <span className="text-[#FAFAFA]">{character.coins.toLocaleString()} Coins</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-[#1E1E26]">
+                <span className="text-[#71717A] uppercase">Remaining</span>
+                <span className="text-[#DC2626] font-semibold">
+                  {(character.coins - (confirmModal.coinCost || 0)).toLocaleString()} Coins
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={busyFrameId !== null}
+                onClick={() => setConfirmModal(null)}
+                className="min-h-[44px] py-2.5 rounded-[2px] bg-[#1A1A20] hover:bg-[#24242C] disabled:opacity-50 border border-[#2A2A34] text-[#A1A1AA] font-mono text-xs font-semibold uppercase tracking-wider cursor-pointer"
               >
                 Cancel
               </button>
               <button
-                onClick={() => handleBuy(confirmModal)}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-mono font-bold uppercase tracking-wider bg-amber-500 hover:bg-amber-400 text-black shadow-[0_0_15px_rgba(245,158,11,0.4)] transition-all cursor-pointer"
+                type="button"
+                disabled={busyFrameId !== null}
+                onClick={() => void handleConfirmPurchase(confirmModal)}
+                className="min-h-[44px] py-2.5 rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-[#FAFAFA] font-mono text-xs font-semibold uppercase tracking-wider cursor-pointer flex items-center justify-center gap-2"
               >
-                Confirm & Equip
+                {busyFrameId === confirmModal.id ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Unlocking</span>
+                  </>
+                ) : (
+                  <span>Unlock &amp; Equip</span>
+                )}
               </button>
             </div>
           </div>

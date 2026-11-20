@@ -1,0 +1,329 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account identity and synchronization state document",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The unique Firebase Auth UID of the user"
+        },
+        "email": {
+          "type": "string",
+          "description": "Google email associated with the account"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Google profile photo URL"
+        },
+        "avatar": {
+          "type": "string",
+          "description": "Custom ARISE 3:4 portrait photo DataURL or image URL"
+        },
+        "gameState": {
+          "type": "object",
+          "description": "Serialized full AppState progress document including strictly owner-private personalJourney (identity, memories, reflections, day contexts, dashboard preferences)"
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the most recent cloud backup"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp when cloud identity was first registered"
+        }
+      },
+      "required": ["userId", "lastSyncedAt"]
+    },
+    "CloudBackup": {
+      "title": "CloudBackup",
+      "description": "Versioned snapshot archive of user progress",
+      "type": "object",
+      "properties": {
+        "backupId": {
+          "type": "string",
+          "description": "Unique identifier for the backup snapshot"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user ID"
+        },
+        "level": {
+          "type": "number",
+          "description": "Character level at time of snapshot"
+        },
+        "rank": {
+          "type": "string",
+          "description": "Character rank at time of snapshot"
+        },
+        "gameState": {
+          "type": "object",
+          "description": "Full gameState snapshot"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Timestamp when snapshot was recorded"
+        }
+      },
+      "required": ["backupId", "userId", "createdAt"]
+    },
+    "Guild": {
+      "title": "Guild",
+      "description": "Cooperative hunter faction entity",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "codeLower": { "type": "string" },
+        "description": { "type": "string" },
+        "emblem": { "type": "string" },
+        "color": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "joinPolicy": { "type": "string", "enum": ["open", "request"] },
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "memberCount": { "type": "number" },
+        "maxMembers": { "type": "number" },
+        "level": { "type": "number" },
+        "xp": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "activeMissionId": { "type": "string" }
+      },
+      "required": ["id", "name", "code", "ownerId", "visibility", "joinPolicy", "memberCount", "maxMembers"]
+    },
+    "GuildMember": {
+      "title": "GuildMember",
+      "description": "Membership document linking user to guild",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "guildId": { "type": "string" },
+        "role": { "type": "string", "enum": ["owner", "officer", "member"] },
+        "displayName": { "type": "string" },
+        "rank": { "type": "string" },
+        "level": { "type": "number" },
+        "avatar": { "type": "string" },
+        "equippedFrame": { "type": "string" },
+        "joinedAt": { "type": "string" },
+        "totalContributions": { "type": "number" }
+      },
+      "required": ["userId", "guildId", "role", "joinedAt"]
+    },
+    "GuildJoinRequest": {
+      "title": "GuildJoinRequest",
+      "description": "Pending membership application for request-policy guilds",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "guildId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "rank": { "type": "string" },
+        "level": { "type": "number" },
+        "avatar": { "type": "string" },
+        "equippedFrame": { "type": "string" },
+        "requestedAt": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] }
+      },
+      "required": ["userId", "guildId", "requestedAt", "status"]
+    },
+    "GuildInvitation": {
+      "title": "GuildInvitation",
+      "description": "Cryptographically secure access token for private recruitment",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "guildId": { "type": "string" },
+        "guildName": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "expiresAt": { "type": "string" },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "revoked", "exhausted"] }
+      },
+      "required": ["code", "guildId", "createdBy", "createdAt", "expiresAt", "maxUses", "usedCount", "status"]
+    },
+    "GuildMission": {
+      "title": "GuildMission",
+      "description": "Cooperative weekly hunter raid mission",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "guildId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "weekId": { "type": "string" },
+        "target": { "type": "number" },
+        "currentProgress": { "type": "number" },
+        "unit": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "completed", "expired"] },
+        "completedAt": { "type": "string" },
+        "rewardGuildXp": { "type": "number" },
+        "rewardPersonalCoins": { "type": "number" },
+        "rewardPersonalXp": { "type": "number" }
+      },
+      "required": ["id", "guildId", "title", "target", "currentProgress", "startDate", "endDate", "status"]
+    },
+    "GuildContribution": {
+      "title": "GuildContribution",
+      "description": "Auditable event proof of personal mission progress contributed to guild",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "missionId": { "type": "string" },
+        "guildId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userAvatar": { "type": "string" },
+        "userEquippedFrame": { "type": "string" },
+        "amount": { "type": "number" },
+        "eventId": { "type": "string" },
+        "category": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["id", "missionId", "guildId", "userId", "amount", "eventId", "timestamp"]
+    },
+    "GuildRewardClaim": {
+      "title": "GuildRewardClaim",
+      "description": "Idempotent reward ledger entry preventing double-claiming",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "missionId": { "type": "string" },
+        "guildId": { "type": "string" },
+        "claimedAt": { "type": "string" },
+        "coinsAwarded": { "type": "number" },
+        "xpAwarded": { "type": "number" }
+      },
+      "required": ["userId", "missionId", "guildId", "claimedAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Private safety report for guild or user moderation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "targetName": { "type": "string" },
+        "reason": { "type": "string" },
+        "description": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "reporterUid", "targetType", "targetId", "reason", "timestamp", "status"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Block record to isolate interactions between users",
+      "type": "object",
+      "properties": {
+        "targetUserId": { "type": "string" },
+        "blockedAt": { "type": "string" },
+        "targetName": { "type": "string" }
+      },
+      "required": ["targetUserId", "blockedAt"]
+    },
+    "UserGuildIndex": {
+      "title": "UserGuildIndex",
+      "description": "Direct index mapping a user to their primary active guild",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "guildId": { "type": "string" },
+        "guildName": { "type": "string" },
+        "role": { "type": "string" },
+        "joinedAt": { "type": "string" }
+      },
+      "required": ["userId"]
+    },
+    "FounderAllocation": {
+      "title": "FounderAllocation",
+      "description": "Immutable Founder Collection Cohort 001 entitlement ledger per verified user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "cohort": { "type": "string" },
+        "frameId": { "type": "string" },
+        "claimedAt": { "type": "string" }
+      },
+      "required": ["userId", "cohort", "frameId", "claimedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Primary user profile and cloud save document"
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": "CloudBackup",
+      "description": "Historical recovery snapshots"
+    },
+    "/user_guild_indexes/{userId}": {
+      "schema": "UserGuildIndex",
+      "description": "User guild membership pointer"
+    },
+    "/guild_invites/{inviteCode}": {
+      "schema": "GuildInvitation",
+      "description": "Global invitation token index for fast lookup"
+    },
+    "/guild_names/{nameKey}": {
+      "schema": "object",
+      "description": "Unique faction name reservation index"
+    },
+    "/guild_codes/{codeKey}": {
+      "schema": "object",
+      "description": "Unique faction code reservation index"
+    },
+    "/guilds/{guildId}": {
+      "schema": "Guild",
+      "description": "Guild public/private master record"
+    },
+    "/guilds/{guildId}/members/{userId}": {
+      "schema": "GuildMember",
+      "description": "Members enrolled in the guild"
+    },
+    "/guilds/{guildId}/join_requests/{userId}": {
+      "schema": "GuildJoinRequest",
+      "description": "Requests to join approval-required guilds"
+    },
+    "/guilds/{guildId}/invitations/{inviteCode}": {
+      "schema": "GuildInvitation",
+      "description": "Time-limited, revocable invitation tokens"
+    },
+    "/guilds/{guildId}/missions/{missionId}": {
+      "schema": "GuildMission",
+      "description": "Active and historical weekly raid missions"
+    },
+    "/guilds/{guildId}/missions/{missionId}/contributions/{contributionId}": {
+      "schema": "GuildContribution",
+      "description": "Idempotent mission progress contributions"
+    },
+    "/guilds/{guildId}/missions/{missionId}/claims/{userId}": {
+      "schema": "GuildRewardClaim",
+      "description": "Single-claim reward ledger"
+    },
+    "/moderation_reports/{reportId}": {
+      "schema": "ModerationReport",
+      "description": "User moderation and safety reports"
+    },
+    "/user_blocks/{userId}/blocked_users/{targetUserId}": {
+      "schema": "UserBlock",
+      "description": "User blocklist records"
+    },
+    "/founder_allocations/{userId}": {
+      "schema": "FounderAllocation",
+      "description": "Verified Founder Collection Cohort 001 allocation records"
+    }
+  }
+}
