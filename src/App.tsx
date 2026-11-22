@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode, SupplyCrateId, PersonalJourneyData } from './types';
+import { AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode, SupplyCrateId, PersonalJourneyData, FocusCommandData, FocusSessionRecord } from './types';
 import {
   getInitialState,
   checkInDaily,
@@ -20,7 +20,8 @@ import {
   calculateStatXpNeeded,
   calculateMissionXpNeeded,
   getRankFromLevel,
-  CrateOpenLoot
+  CrateOpenLoot,
+  applyFocusSessionToAppState
 } from './utils/state';
 import {
   QUEST_REWARD_TIERS,
@@ -28,7 +29,17 @@ import {
   buildLevelUpCelebrationData,
   appendCoinTransaction
 } from './data/progressionData';
-import { playSound, syncSoundSettings } from './utils/sound';
+import { playSound, playFocusSound, syncSoundSettings } from './utils/sound';
+import {
+  advanceFocusTimerTick,
+  computeRemainingSeconds,
+  createDefaultFocusCommandData,
+  formatCountdownMMSS,
+  loadActiveTimerSnapshot,
+  normalizeFocusCommandData,
+  persistActiveTimerSnapshot,
+  sendFocusBrowserNotification
+} from './data/focusCommandData';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from './data/systemFragmentsData';
 import {
   getThemeCatalogItem,
@@ -66,7 +77,11 @@ import {
   saveEquippedFrameToCloud,
   claimFounderAllocationWithTransaction,
   claimEarnedCrateWithTransaction,
-  openSupplyCrateWithTransaction
+  openSupplyCrateWithTransaction,
+  recordFocusSessionToCloud,
+  commitGoalSyncBatchToCloud,
+  reconcileUserGoalsAndQuestsInCloud,
+  fetchUserGoalsFromCloud
 } from './services/firebase';
 import { syncUserGuildMemberFrame } from './services/guildService';
 import { User, onAuthStateChanged } from 'firebase/auth';
@@ -98,7 +113,25 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { ThemeProvider } from './context/ThemeContext';
 import { GuildHubView } from './components/guilds/GuildHubView';
 import { MyJourneyView, JourneyDimensionTab } from './components/journey/MyJourneyView';
+import { ManageGoalsView } from './components/goals/ManageGoalsView';
 import { normalizePersonalJourney } from './data/journeyData';
+import {
+  GoalDraftInput,
+  addUserGoal,
+  archiveUserGoal,
+  deleteUserGoal,
+  dismissIncompleteGoalQuest,
+  editUserGoal,
+  isQuestEligibleForActiveDisplay,
+  mergeDailyQuestsPreservingProgress,
+  normalizeUserGoals,
+  pauseUserGoal,
+  reconcileGoalsAndQuests,
+  reorderUserGoalPriority,
+  restoreUserGoal,
+  resumeUserGoal,
+  setPrimaryUserGoal
+} from './data/goalManagementData';
 
 import {
   Home,
@@ -119,7 +152,8 @@ import {
   ChevronRight,
   Menu,
   X,
-  Bookmark
+  Bookmark,
+  Target
 } from 'lucide-react';
 
 interface NavGroup {
@@ -133,8 +167,9 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'dashboard', label: 'Overview', icon: Home },
       { id: 'journey', label: 'My Journey', icon: Bookmark },
+      { id: 'goals', label: 'Manage Goals', icon: Target },
       { id: 'quests', label: 'Daily Quests', icon: Compass },
-      { id: 'focus', label: 'Focus Timer', icon: Clock }
+      { id: 'focus', label: 'Focus Command', icon: Clock }
     ]
   },
   {
@@ -241,7 +276,8 @@ export function normalizeHydratedAppState(raw: any): AppState {
     founderClaimed: raw.founderClaimed ?? false,
     crateHistory: Array.isArray(raw.crateHistory) ? raw.crateHistory : [],
     crateClaims: Array.isArray(raw.crateClaims) ? raw.crateClaims : [],
-    coinTransactions: Array.isArray(raw.coinTransactions) ? raw.coinTransactions.slice(0, 100) : []
+    coinTransactions: Array.isArray(raw.coinTransactions) ? raw.coinTransactions.slice(0, 100) : [],
+    focusCommand: normalizeFocusCommandData(raw.focusCommand)
   };
 
   if (!parsed.missions || parsed.missions.length === 0) {
@@ -332,6 +368,7 @@ export function normalizeHydratedAppState(raw: any): AppState {
       ...parsed.character,
       name: parsed.character.name || 'Operative',
       avatar: parsed.character.avatar || DEFAULT_ARISE_AVATAR,
+      goals: normalizeUserGoals(parsed.character.goals),
       createdAt: parsed.character.createdAt || getTodayDateString(),
       level: safeLevel,
       rank: getRankFromLevel(safeLevel),
@@ -407,6 +444,10 @@ export function normalizeHydratedAppState(raw: any): AppState {
       parsed.character.equippedFrame,
       normalizedUnlocked
     );
+
+    // Existing-data reconciliation: align active quests & Focus Command selection with
+    // current active goals without touching completed missions, XP, coins, or archives.
+    return reconcileGoalsAndQuests(parsed).newState;
   }
 
   return parsed;
@@ -419,7 +460,22 @@ export default function App() {
       try {
         const parsed = JSON.parse(local);
         if (parsed && parsed.settings) {
-          return normalizeHydratedAppState(parsed);
+          const hydrated = normalizeHydratedAppState(parsed);
+          if (hydrated.character) {
+            const snapshot = loadActiveTimerSnapshot();
+            if (
+              snapshot &&
+              (!hydrated.focusCommand?.activeTimer ||
+                snapshot.startedAtMs >= hydrated.focusCommand.activeTimer.startedAtMs)
+            ) {
+              const baseFocus = normalizeFocusCommandData(hydrated.focusCommand);
+              hydrated.focusCommand = {
+                ...baseFocus,
+                activeTimer: snapshot
+              };
+            }
+          }
+          return hydrated;
         }
       } catch (err) {
         console.error('State parse failed, falling back', err);
@@ -471,6 +527,7 @@ export default function App() {
   const prevAuthUidRef = useRef<string | null>(localStorage.getItem('arise_last_auth_uid'));
   const stateRef = useRef<AppState>(state);
   stateRef.current = state;
+  const lastAtomicGoalSyncStateRef = useRef<AppState | null>(null);
   const unlockInFlightRef = useRef<boolean>(false);
   const frameActionInFlightRef = useRef<boolean>(false);
   const crateActionInFlightRef = useRef<boolean>(false);
@@ -504,6 +561,7 @@ export default function App() {
           localStorage.removeItem('arise_theme');
           localStorage.removeItem('arise_last_cloud_sync');
           localStorage.removeItem('arise_last_auth_uid');
+          persistActiveTimerSnapshot(null);
           sessionStorage.removeItem('arise_session_greeted');
           setState(getInitialState());
           setActiveTab('dashboard');
@@ -518,15 +576,50 @@ export default function App() {
 
       try {
         const cloudData = await fetchStateFromCloud(user);
+        let cloudGoals: UserGoal[] = [];
+        try {
+          cloudGoals = await fetchUserGoalsFromCloud(user);
+        } catch (goalFetchErr) {
+          console.warn('[App] Cloud goals subcollection check:', goalFetchErr);
+        }
+
         if (cloudData?.gameState?.character) {
+          const authoritativeGoals =
+            cloudGoals.length > 0 || cloudData.goalsSubcollectionAuthoritative
+              ? cloudGoals
+              : cloudData.gameState.character.goals;
+
+          const mergedGameState: AppState = {
+            ...cloudData.gameState,
+            character: {
+              ...cloudData.gameState.character,
+              goals: normalizeUserGoals(authoritativeGoals, user.uid)
+            }
+          };
+
+          const reconciledMerged = reconcileGoalsAndQuests(
+            mergedGameState,
+            getTodayDateString(),
+            user.uid
+          ).newState;
+
           if (isDifferentUser || !stateRef.current.character) {
-            handleImportState(cloudData.gameState);
+            handleImportState(reconciledMerged);
             localStorage.setItem('arise_last_cloud_sync', cloudData.lastSyncedAt);
           } else {
             const localSync = localStorage.getItem('arise_last_cloud_sync') || '';
             if (cloudData.lastSyncedAt && (!localSync || cloudData.lastSyncedAt > localSync)) {
-              handleImportState(cloudData.gameState);
+              handleImportState(reconciledMerged);
               localStorage.setItem('arise_last_cloud_sync', cloudData.lastSyncedAt);
+            } else {
+              // Ensure current session is reconciled cleanly against authoritative goals
+              const reconciledLocal = reconcileGoalsAndQuests(
+                stateRef.current,
+                getTodayDateString(),
+                user.uid
+              ).newState;
+              stateRef.current = reconciledLocal;
+              setState(reconciledLocal);
             }
           }
         } else if (isDifferentUser) {
@@ -534,11 +627,19 @@ export default function App() {
           localStorage.removeItem('solo-leveling-state');
           localStorage.removeItem('arise_theme');
           localStorage.removeItem('arise_last_cloud_sync');
+          persistActiveTimerSnapshot(null);
           setState(getInitialState());
           setActiveTab('dashboard');
         } else if (stateRef.current.character) {
-          // Signed-in user with local profile but no Firestore doc yet: initialize cloud doc immediately
-          const savedAt = await saveStateToCloud(user, stateRef.current);
+          // Signed-in user with local profile but no Firestore doc yet: initialize profile & goals atomically
+          const reconciledInit = reconcileGoalsAndQuests(
+            stateRef.current,
+            getTodayDateString(),
+            user.uid
+          ).newState;
+          stateRef.current = reconciledInit;
+          setState(reconciledInit);
+          const savedAt = await commitGoalSyncBatchToCloud(user, reconciledInit);
           localStorage.setItem('arise_last_cloud_sync', savedAt);
         }
       } catch (err) {
@@ -550,6 +651,7 @@ export default function App() {
 
   useEffect(() => {
     if (!firebaseUser || !state.character) return;
+    if (lastAtomicGoalSyncStateRef.current === state) return;
     const timer = setTimeout(() => {
       saveStateToCloud(firebaseUser, state)
         .then((savedAt) => {
@@ -742,12 +844,14 @@ export default function App() {
       });
     }
 
+    const normalizedOnboardingGoals = normalizeUserGoals(goals, firebaseUser?.uid);
+
     const initialCharacter: Character = {
       name,
       avatar: avatar || DEFAULT_ARISE_AVATAR,
       birthDate,
       age,
-      goals,
+      goals: normalizedOnboardingGoals,
       createdAt: today,
       level: 1,
       rank: 'Rank E',
@@ -762,7 +866,7 @@ export default function App() {
       titles: ['The Practitioner', 'Novice Builder'],
       equippedFrame: 'frame_default',
       unlockedFrames: ['frame_default'],
-      unlockedThemes: ['dark-cyber', 'neon-blue', 'monarch-purple'],
+      unlockedThemes: [...STANDARD_FREE_THEMES],
       stats: {
         Strength: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
         Agility: { level: 1, xp: 0, xpNeeded: calculateStatXpNeeded(1) },
@@ -1017,10 +1121,14 @@ export default function App() {
 
   const handleRollQuests = () => {
     const today = getTodayDateString();
-    setState(prev => ({
-      ...prev,
-      quests: generateDailyQuests(prev, today)
-    }));
+    setState(prev => {
+      const fresh = generateDailyQuests(prev, today);
+      const merged: AppState = {
+        ...prev,
+        quests: mergeDailyQuestsPreservingProgress(prev.quests, fresh, today, prev.character?.goals)
+      };
+      return reconcileGoalsAndQuests(merged, today, firebaseUser?.uid).newState;
+    });
   };
 
   const handleUpdateQuestPlanner = (updates: any) => {
@@ -1046,12 +1154,187 @@ export default function App() {
       };
       const today = getTodayDateString();
       const tempState = { ...prev, questPlanner: updatedPlanner };
-      const newQuests = generateDailyQuests(tempState, today);
-      return {
+      const freshQuests = generateDailyQuests(tempState, today);
+      const merged: AppState = {
         ...tempState,
-        quests: newQuests
+        quests: mergeDailyQuestsPreservingProgress(prev.quests, freshQuests, today, prev.character?.goals)
       };
+      return reconcileGoalsAndQuests(merged, today, firebaseUser?.uid).newState;
     });
+  };
+
+  // ==========================================
+  // UNIFIED GOAL MANAGEMENT HANDLERS (AUTO-SYNCHRONIZED)
+  // ==========================================
+
+  const commitGoalMutation = (
+    nextState: AppState,
+    options?: {
+      deletedGoalId?: string;
+    }
+  ) => {
+    lastAtomicGoalSyncStateRef.current = nextState;
+    stateRef.current = nextState;
+    setState(nextState);
+
+    // Cancel any open quest confirmation dialog if that quest was withdrawn during reconciliation
+    setPendingQuestCompletionId((prevPendingId) => {
+      if (!prevPendingId) return null;
+      const latest = nextState.quests.find((q) => q.id === prevPendingId);
+      if (!latest || !isQuestEligibleForActiveDisplay(latest, nextState.character?.goals)) {
+        return null;
+      }
+      return prevPendingId;
+    });
+
+    try {
+      localStorage.setItem('solo-leveling-state', JSON.stringify(nextState));
+    } catch (err) {
+      console.warn('[App] Immediate goal state localStorage persistence failed:', err);
+    }
+
+    if (firebaseUser) {
+      commitGoalSyncBatchToCloud(firebaseUser, nextState, {
+        deletedGoalIds: options?.deletedGoalId ? [options.deletedGoalId] : undefined
+      })
+        .then((syncedAt) => {
+          localStorage.setItem('arise_last_cloud_sync', syncedAt);
+        })
+        .catch((err) => {
+          console.warn('[App] Atomic cloud goal/quest batch sync failed:', err);
+        });
+    }
+  };
+
+  const handleAddGoal = (draft: GoalDraftInput) => {
+    const today = getTodayDateString();
+    const res = addUserGoal(stateRef.current, draft, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+
+    commitGoalMutation(res.newState);
+    return { success: true };
+  };
+
+  const handleEditGoal = (goalId: string, updates: GoalDraftInput) => {
+    const today = getTodayDateString();
+    const res = editUserGoal(stateRef.current, goalId, updates, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true };
+  };
+
+  const handlePauseGoal = (goalId: string) => {
+    const today = getTodayDateString();
+    const res = pauseUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true, affectedActiveQuestsCount: res.affectedActiveQuestsCount };
+  };
+
+  const handleResumeGoal = (goalId: string) => {
+    const today = getTodayDateString();
+    const res = resumeUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true };
+  };
+
+  const handleArchiveGoal = (goalId: string) => {
+    const today = getTodayDateString();
+    const res = archiveUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true, affectedActiveQuestsCount: res.affectedActiveQuestsCount };
+  };
+
+  const handleRestoreGoal = (goalId: string) => {
+    const today = getTodayDateString();
+    const res = restoreUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true };
+  };
+
+  const handleDeleteGoal = (goalId: string) => {
+    const today = getTodayDateString();
+    const res = deleteUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState, { deletedGoalId: goalId });
+    return { success: true, affectedActiveQuestsCount: res.affectedActiveQuestsCount };
+  };
+
+  const handleSetPrimaryGoal = (goalId: string) => {
+    const today = getTodayDateString();
+    const res = setPrimaryUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true };
+  };
+
+  const handleReorderGoal = (goalId: string, direction: 'up' | 'down') => {
+    const today = getTodayDateString();
+    const res = reorderUserGoalPriority(stateRef.current, goalId, direction, firebaseUser?.uid, today);
+    if (!res.success) return { success: false, error: res.error };
+    commitGoalMutation(res.newState);
+    return { success: true };
+  };
+
+  const handleSyncGoalQuests = async (): Promise<{ success: boolean; message: string }> => {
+    const today = getTodayDateString();
+
+    try {
+      if (firebaseUser) {
+        const { reconciledState, summary, syncedAt } = await reconcileUserGoalsAndQuestsInCloud(
+          firebaseUser,
+          stateRef.current,
+          today
+        );
+        lastAtomicGoalSyncStateRef.current = reconciledState;
+        stateRef.current = reconciledState;
+        setState(reconciledState);
+        localStorage.setItem('solo-leveling-state', JSON.stringify(reconciledState));
+        localStorage.setItem('arise_last_cloud_sync', syncedAt);
+
+        const parts = [`${summary.activeGoalsCount} active goal${summary.activeGoalsCount === 1 ? '' : 's'}`];
+        if (summary.addedQuestsCount > 0) parts.push(`${summary.addedQuestsCount} added`);
+        if (summary.updatedQuestsCount > 0) parts.push(`${summary.updatedQuestsCount} updated`);
+        if (summary.withdrawnQuestsCount > 0) parts.push(`${summary.withdrawnQuestsCount} withdrawn`);
+
+        return {
+          success: true,
+          message: `Reconciled Daily Quests & Focus Command with cloud (${parts.join(' · ')}). Completed history preserved.`
+        };
+      }
+
+      const { newState, summary } = reconcileGoalsAndQuests(stateRef.current, today);
+      stateRef.current = newState;
+      setState(newState);
+      localStorage.setItem('solo-leveling-state', JSON.stringify(newState));
+
+      const parts = [`${summary.activeGoalsCount} active goal${summary.activeGoalsCount === 1 ? '' : 's'}`];
+      if (summary.addedQuestsCount > 0) parts.push(`${summary.addedQuestsCount} added`);
+      if (summary.updatedQuestsCount > 0) parts.push(`${summary.updatedQuestsCount} updated`);
+      if (summary.withdrawnQuestsCount > 0) parts.push(`${summary.withdrawnQuestsCount} withdrawn`);
+
+      return {
+        success: true,
+        message: `Reconciled Daily Quests & Focus Command (${parts.join(' · ')}). Completed history preserved.`
+      };
+    } catch (err: any) {
+      console.warn('[App] Manual goal/quest reconciliation failed:', err);
+      return {
+        success: false,
+        message: err?.message
+          ? `Synchronization failed: ${err.message}`
+          : 'Unable to reconcile with cloud right now. Please try again.'
+      };
+    }
+  };
+
+  const handleDismissGoalQuest = (questId: string) => {
+    const res = dismissIncompleteGoalQuest(stateRef.current, questId);
+    if (!res.success) return;
+    commitGoalMutation(res.newState);
   };
 
   const handleConsumeItem = (itemId: string) => {
@@ -1869,41 +2152,111 @@ export default function App() {
     firebaseUser
   ]);
 
-  const handleCompleteFocusSession = (minutes: number, _xpEarned: number, coinsEarned: number) => {
+  // Global wall-clock Focus Command timer engine (survives tab switching, route navigation, and browser sleep)
+  const [focusHeaderNowMs, setFocusHeaderNowMs] = useState<number>(() => Date.now());
+  const activeFocusTimerRunning = state.focusCommand?.activeTimer?.status === 'running';
+
+  useEffect(() => {
+    if (!activeFocusTimerRunning) return;
+
+    const evaluateFocusTick = () => {
+      const now = Date.now();
+      setFocusHeaderNowMs(now);
+
+      const prevSnapshot = stateRef.current;
+      const currentFocus = normalizeFocusCommandData(prevSnapshot.focusCommand);
+      if (currentFocus.activeTimer?.status !== 'running') return;
+
+      const outcome = advanceFocusTimerTick(currentFocus, now, firebaseUser?.uid);
+      if (outcome.event === 'none') return;
+
+      persistActiveTimerSnapshot(outcome.nextData.activeTimer);
+
+      if (outcome.event === 'focus_completed' && outcome.completedFocusSession) {
+        const session = outcome.completedFocusSession;
+        const applied = applyFocusSessionToAppState(prevSnapshot, session, outcome.nextData);
+        stateRef.current = applied.newState;
+        setState(applied.newState);
+
+        playFocusSound('focusComplete', prevSnapshot.settings.soundEnabled, outcome.nextData.settings.sound);
+        sendFocusBrowserNotification(
+          'ARISE — Focus Session Complete',
+          outcome.nextData.activeTimer?.pendingNotification?.message ||
+            `Completed ${session.actualFocusedMinutes}m on "${session.taskTitle}".`,
+          outcome.nextData.settings.notificationsEnabled
+        );
+        checkAndTriggerLevelUp(prevSnapshot, applied.newState);
+
+        if (firebaseUser) {
+          recordFocusSessionToCloud(firebaseUser, session).catch((err) => {
+            console.warn('[App] Cloud focus session log warning:', err);
+          });
+        }
+      } else if (outcome.event === 'break_completed') {
+        const nextState: AppState = {
+          ...prevSnapshot,
+          focusCommand: outcome.nextData
+        };
+        stateRef.current = nextState;
+        setState(nextState);
+
+        playFocusSound('breakComplete', prevSnapshot.settings.soundEnabled, outcome.nextData.settings.sound);
+        sendFocusBrowserNotification(
+          'ARISE — Break Complete',
+          outcome.nextData.activeTimer?.pendingNotification?.message ||
+            'Break finished. Ready for your next focus session.',
+          outcome.nextData.settings.notificationsEnabled
+        );
+      }
+    };
+
+    evaluateFocusTick();
+    const interval = window.setInterval(evaluateFocusTick, 1000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        evaluateFocusTick();
+      }
+    };
+    window.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', evaluateFocusTick);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', evaluateFocusTick);
+    };
+  }, [activeFocusTimerRunning, firebaseUser]);
+
+  const handleUpdateFocusData = (updater: (prev: FocusCommandData) => FocusCommandData) => {
+    setState((prev) => {
+      const current = normalizeFocusCommandData(prev.focusCommand);
+      const updated = updater(current);
+      const nextState: AppState = {
+        ...prev,
+        focusCommand: updated
+      };
+      stateRef.current = nextState;
+      return nextState;
+    });
+  };
+
+  const handleRecordFocusSession = (session: FocusSessionRecord) => {
     const prevSnapshot = stateRef.current;
     if (!prevSnapshot.character) return;
 
-    const safeMinutes = Math.max(1, Math.min(180, Math.round(minutes)));
-    const safeCoins = Math.max(0, Math.min(45, Math.round(coinsEarned)));
+    const applied = applyFocusSessionToAppState(prevSnapshot, session);
+    stateRef.current = applied.newState;
+    setState(applied.newState);
 
-    const focusLog = {
-      type: 'other' as const,
-      title: `Focus Timer Session`,
-      durationMinutes: safeMinutes,
-      progressPercent: 100,
-      notes: `Completed a timed focus session (${safeMinutes} minutes).`
-    };
+    if (applied.leveledUp) {
+      checkAndTriggerLevelUp(prevSnapshot, applied.newState);
+    }
 
-    const loggedState = logLearning(prevSnapshot, focusLog);
-    const nextState: AppState = loggedState.character
-      ? {
-          ...loggedState,
-          character: {
-            ...loggedState.character,
-            coins: loggedState.character.coins + safeCoins
-          },
-          coinTransactions: appendCoinTransaction(loggedState.coinTransactions, {
-            type: 'earn',
-            amount: safeCoins,
-            balanceAfter: loggedState.character.coins + safeCoins,
-            source: `Focus Session (${safeMinutes}m)`
-          })
-        }
-      : loggedState;
-
-    stateRef.current = nextState;
-    setState(nextState);
-    checkAndTriggerLevelUp(prevSnapshot, nextState);
+    if (firebaseUser) {
+      recordFocusSessionToCloud(firebaseUser, session).catch((err) => {
+        console.warn('[App] Cloud partial focus session log warning:', err);
+      });
+    }
   };
 
   const handleLogFitness = (log: any) => {
@@ -1932,6 +2285,7 @@ export default function App() {
 
   const handleResetProgress = () => {
     sessionStorage.removeItem('arise_session_greeted');
+    persistActiveTimerSnapshot(null);
     setIsUnlocking(false);
     setShowWelcome(false);
     const initial = getInitialState();
@@ -2187,6 +2541,33 @@ export default function App() {
             ))}
           </nav>
 
+          {/* Active Background Focus Timer Quick Return (shown only when running outside Focus tab) */}
+          {activeTab !== 'focus' && state.focusCommand?.activeTimer?.status === 'running' && (
+            <button
+              type="button"
+              onClick={() => navigateToTab('focus')}
+              className="mt-3 p-2.5 bg-[#121216] border border-[#DC2626] rounded-[2px] text-left cursor-pointer hover:bg-[#19191F] transition-colors"
+            >
+              <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider">
+                <span className="text-[#DC2626] font-semibold">
+                  {state.focusCommand.activeTimer.phase === 'focus' ? 'Focus Live' : 'Break Live'}
+                </span>
+                <span className="text-[#FAFAFA] tabular-nums font-bold">
+                  {formatCountdownMMSS(
+                    computeRemainingSeconds(
+                      state.focusCommand.activeTimer,
+                      state.focusCommand.settings,
+                      focusHeaderNowMs
+                    )
+                  )}
+                </span>
+              </div>
+              <div className="text-[11px] text-[#A1A1AA] truncate mt-1">
+                {state.focusCommand.activeTimer.targetSnapshot?.title || 'Return to Focus Command'}
+              </div>
+            </button>
+          )}
+
           <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
         </aside>
 
@@ -2214,7 +2595,23 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-display tabular-nums">
+          <div className="flex items-center gap-2.5 text-xs font-display tabular-nums">
+            {activeTab !== 'focus' && state.focusCommand?.activeTimer?.status === 'running' && (
+              <button
+                type="button"
+                onClick={() => navigateToTab('focus')}
+                className="px-2 py-1 rounded-[2px] border border-[#DC2626] bg-[#121216] text-[10px] font-mono text-[#FAFAFA] cursor-pointer"
+                aria-label="Return to running Focus timer"
+              >
+                {formatCountdownMMSS(
+                  computeRemainingSeconds(
+                    state.focusCommand.activeTimer,
+                    state.focusCommand.settings,
+                    focusHeaderNowMs
+                  )
+                )}
+              </button>
+            )}
             <span className="text-zinc-300">{(state.character.coins ?? 0).toLocaleString()} CR</span>
             <span className="text-zinc-600">/</span>
             <span className="text-red-400">LVL {state.character.level ?? 1}</span>
@@ -2264,6 +2661,24 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'goals' && (
+            <ManageGoalsView
+              state={state}
+              soundEnabled={state.settings.soundEnabled}
+              onAddGoal={handleAddGoal}
+              onEditGoal={handleEditGoal}
+              onPauseGoal={handlePauseGoal}
+              onResumeGoal={handleResumeGoal}
+              onArchiveGoal={handleArchiveGoal}
+              onRestoreGoal={handleRestoreGoal}
+              onDeleteGoal={handleDeleteGoal}
+              onSetPrimaryGoal={handleSetPrimaryGoal}
+              onReorderGoal={handleReorderGoal}
+              onSyncQuests={handleSyncGoalQuests}
+              onNavigateTab={navigateToTab}
+            />
+          )}
+
           {activeTab === 'guilds' && (
             <GuildHubView
               fullState={state}
@@ -2285,6 +2700,8 @@ export default function App() {
               onUpdateQuestPlanner={handleUpdateQuestPlanner}
               fullState={state}
               onUpdateJourney={handleUpdatePersonalJourney}
+              onDismissQuest={handleDismissGoalQuest}
+              onOpenManageGoals={() => navigateToTab('goals')}
             />
           )}
 
@@ -2351,8 +2768,16 @@ export default function App() {
 
           {activeTab === 'focus' && (
             <FocusMode
-              onCompleteSession={handleCompleteFocusSession}
+              focusData={state.focusCommand || createDefaultFocusCommandData()}
+              quests={state.quests}
+              goals={state.character.goals || []}
+              ambitions={state.personalJourney?.identity?.longTermAmbitions || []}
+              missions={state.missions || []}
               soundEnabled={state.settings.soundEnabled}
+              userId={firebaseUser?.uid}
+              onUpdateFocusData={handleUpdateFocusData}
+              onRecordFocusSession={handleRecordFocusSession}
+              onNavigateTab={navigateToTab}
             />
           )}
 
@@ -2396,6 +2821,7 @@ export default function App() {
               soundEnabled={state.settings.soundEnabled}
               onUpdateLifeCalendarSettings={handleUpdateLifeCalendarSettings}
               onUpdateAvatar={handleUpdateAvatar}
+              onOpenManageGoals={() => navigateToTab('goals')}
             />
           )}
         </main>

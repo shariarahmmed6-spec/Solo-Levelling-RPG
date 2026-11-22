@@ -27,6 +27,7 @@ import {
   calculateXpNeeded,
   getNextProgressionMilestone
 } from '../../data/progressionData';
+import { computeJourneyFocusSummary } from '../../data/focusCommandData';
 import { playSound } from '../../utils/sound';
 import { PersonalReflectionModal } from './PersonalReflectionModal';
 import {
@@ -36,6 +37,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Compass,
   Edit3,
   Eye,
@@ -47,11 +49,18 @@ import {
   Plus,
   Search,
   Star,
+  Target,
   Trash2,
   TrendingUp,
   Trophy,
   X
 } from 'lucide-react';
+import {
+  getActiveUserGoals,
+  getArchivedUserGoals,
+  getPausedUserGoals,
+  getPrimaryUserGoal
+} from '../../data/goalManagementData';
 
 export type JourneyDimensionTab = 'built' | 'grown' | 'moments' | 'becoming';
 
@@ -595,6 +604,17 @@ export const MyJourneyView: React.FC<MyJourneyViewProps> = ({
             <button
               type="button"
               onClick={() => {
+                onNavigateTab('goals');
+                playSound('click', soundEnabled);
+              }}
+              className="min-h-[42px] px-4 py-2 rounded-[2px] border border-[#24242C] hover:border-[#383844] bg-[#0B0B0E] hover:bg-[#19191F] text-xs font-mono text-[#FAFAFA] uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Target className="w-3.5 h-3.5 text-[#DC2626]" />
+              <span>Manage Goals</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setShowReflectionModal(true);
                 playSound('click', soundEnabled);
               }}
@@ -1126,6 +1146,109 @@ export const MyJourneyView: React.FC<MyJourneyViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Focused Effort & Deep Work Archive */}
+          {(() => {
+            const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+            return (
+              <div
+                aria-label="Focused Effort Archive"
+                className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#24242C] pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#DC2626] font-semibold">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Focus Command Archive</span>
+                    </div>
+                    <h3 className="font-display text-base text-[#FAFAFA] tracking-tight">
+                      Verified Deep Work &amp; Focused Effort
+                    </h3>
+                    <p className="text-xs text-[#A1A1AA] max-w-2xl leading-relaxed">
+                      Every completed and partial session from Focus Command builds a permanent record of real attention invested in studying, building, and personal growth.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('focus')}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-[2px] border border-[#24242C] bg-[#0B0B0E] hover:border-[#383844] text-xs font-mono text-[#FAFAFA] uppercase tracking-wider cursor-pointer shrink-0 flex items-center gap-1.5"
+                  >
+                    <span>Open Focus Command</span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-[#A1A1AA]" />
+                  </button>
+                </div>
+
+                {/* Accumulated Focus Effort Stats */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+                  <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+                    <span className="block text-[10px] uppercase text-[#71717A]">Total Focused</span>
+                    <span className="block font-display text-xl text-[#FAFAFA] mt-1">
+                      {focusSummary.totalFocusedHours}h
+                    </span>
+                    <span className="block text-[10px] text-[#71717A] mt-0.5">
+                      {focusSummary.activeFocusDays} active {focusSummary.activeFocusDays === 1 ? 'day' : 'days'}
+                    </span>
+                  </div>
+
+                  <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+                    <span className="block text-[10px] uppercase text-[#71717A]">Hours Studying</span>
+                    <span className="block font-display text-xl text-[#FAFAFA] mt-1">
+                      {focusSummary.studyHours}h
+                    </span>
+                    <span className="block text-[10px] text-[#71717A] mt-0.5">
+                      Academic &amp; study focus
+                    </span>
+                  </div>
+
+                  <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+                    <span className="block text-[10px] uppercase text-[#71717A]">Hours Building</span>
+                    <span className="block font-display text-xl text-[#FAFAFA] mt-1">
+                      {focusSummary.buildingHours}h
+                    </span>
+                    <span className="block text-[10px] text-[#71717A] mt-0.5">
+                      Projects, code &amp; income
+                    </span>
+                  </div>
+
+                  <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+                    <span className="block text-[10px] uppercase text-[#71717A]">Completed Blocks</span>
+                    <span className="block font-display text-xl text-[#FAFAFA] mt-1">
+                      {focusSummary.completedSessions}
+                    </span>
+                    <span className="block text-[10px] text-[#71717A] mt-0.5">
+                      {focusSummary.topCategory ? `Top: ${focusSummary.topCategory}` : 'Awaiting first session'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Focus Milestones */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {focusSummary.milestones.map((ms) => (
+                    <div
+                      key={ms.id}
+                      className={`p-3 rounded-[2px] border space-y-1 ${
+                        ms.achieved
+                          ? 'bg-[#0B0B0E] border-[#DC2626]/70'
+                          : 'bg-[#08080A] border-[#1E1E26]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tabular-nums">
+                        <span className={ms.achieved ? 'text-[#DC2626] font-semibold' : 'text-[#71717A]'}>
+                          {ms.achieved ? 'Achieved' : 'In Progress'}
+                        </span>
+                        <span className="text-[#A1A1AA]">{ms.progressLabel}</span>
+                      </div>
+                      <div className={`text-xs font-semibold ${ms.achieved ? 'text-[#FAFAFA]' : 'text-[#A1A1AA]'}`}>
+                        {ms.title}
+                      </div>
+                      <p className="text-[11px] text-[#71717A] leading-snug">{ms.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </section>
       )}
 
@@ -1681,6 +1804,81 @@ export const MyJourneyView: React.FC<MyJourneyViewProps> = ({
               </button>
             </form>
           </div>
+
+          {/* Active Personal Goals Overview (Unified Goal System Entry) */}
+          {(() => {
+            const activeUserGoals = getActiveUserGoals(state.character?.goals);
+            const pausedUserGoals = getPausedUserGoals(state.character?.goals);
+            const archivedUserGoals = getArchivedUserGoals(state.character?.goals);
+            const primaryGoal = getPrimaryUserGoal(state.character?.goals);
+            return (
+              <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <h3 className="font-mono text-xs uppercase tracking-[0.14em] text-[#FAFAFA] font-semibold flex items-center gap-2">
+                      <Target className="w-3.5 h-3.5 text-[#DC2626]" />
+                      <span>Active Personal Goals</span>
+                    </h3>
+                    <p className="text-xs text-[#A1A1AA]">
+                      Your active goals drive Daily Quests and Focus Command. Edit, reprioritize, pause, or archive goals anytime without losing completed history.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigateTab('goals');
+                      playSound('click', soundEnabled);
+                    }}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] text-xs font-mono font-semibold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Target className="w-3.5 h-3.5" />
+                    <span>Manage Goals</span>
+                  </button>
+                </div>
+
+                {activeUserGoals.length === 0 ? (
+                  <div className="bg-[#0B0B0E] border border-dashed border-[#24242C] rounded-[2px] p-4 text-xs text-[#A1A1AA]">
+                    No active personal goals configured. Open Manage Goals to add or resume a goal.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#24242C] border border-[#24242C] bg-[#0B0B0E] rounded-[2px]">
+                    {activeUserGoals.map((goal) => (
+                      <div
+                        key={goal.id}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider">
+                            {primaryGoal?.id === goal.id && (
+                              <span className="text-[#DC2626] font-semibold flex items-center gap-1">
+                                <Star className="w-3 h-3 fill-[#DC2626]" />
+                                Primary Goal
+                              </span>
+                            )}
+                            <span className="text-[#71717A]">Priority #{goal.priority}</span>
+                            <span className="text-[#383844]">·</span>
+                            <span className="text-[#A1A1AA]">{goal.category}</span>
+                          </div>
+                          <p className="text-xs font-semibold text-[#FAFAFA] truncate">{goal.text}</p>
+                        </div>
+                        {goal.target && (
+                          <span className="text-[11px] font-mono text-[#71717A] truncate max-w-xs">
+                            Target: {goal.target}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(pausedUserGoals.length > 0 || archivedUserGoals.length > 0) && (
+                  <div className="text-[11px] font-mono text-[#71717A] tabular-nums">
+                    {pausedUserGoals.length} paused · {archivedUserGoals.length} archived in history
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Long-Term Ambitions & Supporting Habits */}
           <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-4">

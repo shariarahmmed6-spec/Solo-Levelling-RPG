@@ -1,9 +1,11 @@
-import { AppState, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment, CrateOpeningRecord, SupplyCrateId, SupplyCrateRarity, PersonalJourneyData, CoinTransactionRecord } from '../types';
+import { AppState, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment, CrateOpeningRecord, SupplyCrateId, SupplyCrateRarity, PersonalJourneyData, CoinTransactionRecord, FocusCommandData, FocusSessionRecord } from '../types';
 import { playSound } from './sound';
 import { generateGoalQuests } from './aiMissions';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from '../data/systemFragmentsData';
 import { getCrateDefinition } from '../data/supplyCachesData';
 import { createDefaultPersonalJourney, normalizePersonalJourney } from '../data/journeyData';
+import { createDefaultFocusCommandData, normalizeFocusCommandData } from '../data/focusCommandData';
+import { isQuestEligibleForActiveDisplay } from '../data/goalManagementData';
 import {
   calculateXpNeeded as canonicalCalculateXpNeeded,
   calculateStatXpNeeded as canonicalCalculateStatXpNeeded,
@@ -509,7 +511,11 @@ export function generateDailyQuests(stateOrDate: AppState | string | null, dateS
   // 5. Health & Gym (Strength / Agility / Vitality)
   // 6. Personal development (Discipline)
   const getPriorityWeight = (q: Quest) => {
-    if (q.id.includes('goal_')) {
+    if (q.isPrimaryGoal) return 0.1;
+    if (q.goalId || q.id.includes('goal_')) {
+      if (typeof q.goalPrioritySnapshot === 'number' && Number.isFinite(q.goalPrioritySnapshot)) {
+        return 0.2 + Math.max(0, q.goalPrioritySnapshot - 1) * 0.5;
+      }
       const match = q.id.match(/_(\d+)$/);
       const priorityIndex = match ? parseInt(match[1], 10) : 0;
       return 0.2 + priorityIndex * 0.5; // Top priority goals get lowest numeric weights
@@ -531,19 +537,36 @@ export function generateDailyQuests(stateOrDate: AppState | string | null, dateS
 
   generated.sort((a, b) => getPriorityWeight(a) - getPriorityWeight(b));
 
-  return generated.map(q => {
-    let missionId: 'hsc' | 'creator' | 'faith' | 'fitness' | string = 'fitness';
-    if (q.id.includes('goal_')) {
-      const match = q.id.match(/_(\d+)$/);
-      const priorityIndex = match ? parseInt(match[1], 10) : 0;
-      const targetGoal = state?.character?.goals?.[priorityIndex];
+  const seenQuestIds = new Set<string>();
+  const deduped = generated.filter((q) => {
+    if (seenQuestIds.has(q.id)) return false;
+    seenQuestIds.add(q.id);
+    return true;
+  });
+
+  return deduped.map(q => {
+    let missionId: 'hsc' | 'creator' | 'faith' | 'fitness' | string = q.missionId || 'fitness';
+    if (q.goalId || q.id.includes('goal_')) {
+      const targetGoal =
+        (q.goalId ? state?.character?.goals?.find((g) => g.id === q.goalId) : undefined) ||
+        (() => {
+          const match = q.id.match(/_(\d+)$/);
+          const priorityIndex = match ? parseInt(match[1], 10) : 0;
+          return state?.character?.goals?.[priorityIndex];
+        })();
+
       if (targetGoal) {
-        const foundMission = state?.missions?.find(m => m.originalGoal === targetGoal.text || m.name === targetGoal.missionName);
+        const foundMission = state?.missions?.find(
+          m =>
+            m.id === `m_goal_${targetGoal.id}` ||
+            m.originalGoal === targetGoal.text ||
+            m.name === targetGoal.missionName
+        );
         if (foundMission) {
           missionId = foundMission.id;
-        } else if (targetGoal.category === 'Fitness') missionId = 'fitness';
+        } else if (targetGoal.category === 'Fitness' || targetGoal.category === 'Health') missionId = 'fitness';
         else if (targetGoal.category === 'Faith') missionId = 'faith';
-        else if (targetGoal.category === 'Finance' || targetGoal.category === 'Business') missionId = 'creator';
+        else if (targetGoal.category === 'Finance' || targetGoal.category === 'Business' || targetGoal.category === 'Career') missionId = 'creator';
         else if (targetGoal.category === 'Education' || targetGoal.category === 'Skills') missionId = 'hsc';
       }
     } else if (q.id.includes('salah') || q.id.includes('quran') || q.id.includes('adhkar') || q.id.includes('friday') || q.id.includes('worship') || q.category === 'Faith') {
@@ -636,7 +659,8 @@ export function getInitialState(): AppState {
     crateHistory: [],
     crateClaims: [],
     personalJourney: createDefaultPersonalJourney(),
-    coinTransactions: []
+    coinTransactions: [],
+    focusCommand: createDefaultFocusCommandData()
   };
 }
 
@@ -659,7 +683,10 @@ export function updateAchievements(state: AppState): { unlockedList: Achievement
     } else if (ach.id === 'study_500') {
       const learnMins = state.learningLogs.reduce((acc, log) => acc + log.durationMinutes, 0);
       const bizHrs = state.businessLogs.reduce((acc, log) => acc + log.deepWorkHours, 0) * 60;
-      current = learnMins + bizHrs;
+      const focusMins = (state.focusCommand?.sessions || [])
+        .filter((s) => s.phase === 'focus')
+        .reduce((acc, s) => acc + Math.round((s.actualFocusedSeconds || 0) / 60), 0);
+      current = learnMins + bizHrs + focusMins;
     } else if (ach.id === 'business_income') {
       current = state.character ? state.character.coins : 0;
     } else if (ach.id === 'faithful_weekly') {
@@ -855,6 +882,14 @@ export function toggleQuestCompletion(
   let leveledUpFlag = false;
   let statLeveledUpFlag: string | null = null;
 
+  const targetQuest = state.quests.find(q => q.id === questId);
+  if (!targetQuest) {
+    return { completed: false, rewards: null, newState: state };
+  }
+  if (!targetQuest.completed && !isQuestEligibleForActiveDisplay(targetQuest, state.character?.goals)) {
+    return { completed: false, rewards: null, newState: state };
+  }
+
   const updatedQuests = state.quests.map(q => {
     if (q.id === questId) {
       const newStatus = !q.completed;
@@ -870,7 +905,7 @@ export function toggleQuestCompletion(
           coins: -q.coinReward
         };
       }
-      return { ...q, completed: newStatus };
+      return { ...q, completed: newStatus, status: newStatus ? ('completed' as const) : ('active' as const) };
     }
     return q;
   });
@@ -953,9 +988,11 @@ export function toggleQuestCompletion(
     nextState.questPlanner = updatedPlanner;
   }
 
-  // Re-evaluate streak on completion change
+  // Re-evaluate streak on completion change (ignore withdrawn/cancelled missions)
   const today = getTodayDateString();
-  const allTodayQuests = nextState.quests.filter(q => q.date === today);
+  const allTodayQuests = nextState.quests.filter(
+    q => q.date === today && (q.completed || isQuestEligibleForActiveDisplay(q, nextState.character?.goals, today))
+  );
   const completedToday = allTodayQuests.filter(q => q.completed);
   
   const updatedStreak = { ...state.streak };
@@ -1062,6 +1099,14 @@ export function completeQuestTransaction(
     };
   }
 
+  if (targetQuest.status === 'cancelled' || !isQuestEligibleForActiveDisplay(targetQuest, state.character?.goals)) {
+    return {
+      success: false,
+      error: 'This mission is no longer active because its linked goal is inactive or removed.',
+      newState: state
+    };
+  }
+
   const beforeWithMissions = ensureMissionsExist(state);
   const beforeSnapshot: QuestCompletionReceipt['beforeSnapshot'] = {
     character: deepClone(beforeWithMissions.character!),
@@ -1075,7 +1120,9 @@ export function completeQuestTransaction(
   };
 
   const today = getTodayDateString();
-  const todayBefore = beforeWithMissions.quests.filter(q => q.date === today);
+  const todayBefore = beforeWithMissions.quests.filter(
+    q => q.date === today && (q.completed || isQuestEligibleForActiveDisplay(q, beforeWithMissions.character?.goals, today))
+  );
   const wasAllComplete = todayBefore.length > 0 && todayBefore.every(q => q.completed);
 
   const res = toggleQuestCompletion(beforeWithMissions, questId);
@@ -1090,7 +1137,9 @@ export function completeQuestTransaction(
   const newLevel = nextState.character.level || 1;
   const leveledUp = newLevel > oldLevel;
 
-  const todayAfter = nextState.quests.filter(q => q.date === today);
+  const todayAfter = nextState.quests.filter(
+    q => q.date === today && (q.completed || isQuestEligibleForActiveDisplay(q, nextState.character?.goals, today))
+  );
   const isNowAllComplete = todayAfter.length > 0 && todayAfter.every(q => q.completed);
 
   const receipt: QuestCompletionReceipt = {
@@ -1732,7 +1781,10 @@ export function archiveDay(state: AppState, dateStr: string): DailyLifeArchive {
       category: q.category,
       difficulty: q.difficulty,
       xpReward: q.xpReward,
-      coinReward: q.coinReward
+      coinReward: q.coinReward,
+      ...(q.goalId ? { goalId: q.goalId } : {}),
+      ...(q.goalTitleSnapshot ? { goalTitleSnapshot: q.goalTitleSnapshot } : {}),
+      ...(q.goalCategorySnapshot ? { goalCategorySnapshot: q.goalCategorySnapshot } : {})
     }));
 
   const studyMinutes = (state.learningLogs || [])
@@ -2601,4 +2653,117 @@ export function updateMissionBossTaskProgress(
   });
   return nextState;
 }
+
+function mapFocusCategoryToStatCategory(category?: string): keyof Character['stats'] {
+  const lower = (category || '').toLowerCase();
+  if (lower.includes('academ') || lower.includes('study') || lower.includes('educat')) return 'Intelligence';
+  if (lower.includes('program') || lower.includes('code') || lower.includes('skill')) return 'Knowledge';
+  if (lower.includes('income') || lower.includes('busin') || lower.includes('financ')) return 'Business';
+  if (lower.includes('fit') || lower.includes('health') || lower.includes('strength')) return 'Strength';
+  if (lower.includes('faith') || lower.includes('spirit')) return 'Faith';
+  return 'Discipline';
+}
+
+/**
+ * Atomically records a Focus Command session into AppState with strict idempotency.
+ * - Guarantees a sessionId can NEVER award duplicate XP or coins.
+ * - Completed focus sessions award rebalanced Focus discipline XP/coins and contribute focused hours to linked Missions.
+ * - Interrupted / partial sessions preserve focused time honestly with ZERO XP/coin rewards.
+ * - NEVER auto-completes any linked Daily Quest and NEVER grants quest XP/coin rewards.
+ */
+export function applyFocusSessionToAppState(
+  state: AppState,
+  session: FocusSessionRecord,
+  overrideFocusData?: FocusCommandData
+): { applied: boolean; rewardsGranted: boolean; leveledUp: boolean; newState: AppState } {
+  const baseFocus = normalizeFocusCommandData(overrideFocusData || state.focusCommand);
+  const alreadyRecordedInPrev = (state.focusCommand?.sessions || []).some((s) => s.id === session.id);
+  const alreadyRewarded = (state.coinTransactions || []).some((tx) => tx.referenceId === session.id);
+
+  // Ensure session exists once in focusCommand.sessions
+  const hasInBase = baseFocus.sessions.some((s) => s.id === session.id);
+  const mergedSessions = hasInBase
+    ? baseFocus.sessions
+    : [session, ...baseFocus.sessions].slice(0, 300);
+
+  let nextState: AppState = {
+    ...state,
+    focusCommand: {
+      ...baseFocus,
+      sessions: mergedSessions
+    }
+  };
+
+  if (!nextState.character || session.phase !== 'focus') {
+    return { applied: !alreadyRecordedInPrev, rewardsGranted: false, leveledUp: false, newState: nextState };
+  }
+
+  // Only completed focus sessions that have never been recorded/rewarded earn Focus discipline XP & coins
+  if (session.status !== 'completed' || alreadyRecordedInPrev || alreadyRewarded) {
+    return {
+      applied: !alreadyRecordedInPrev,
+      rewardsGranted: false,
+      leveledUp: false,
+      newState: nextState
+    };
+  }
+
+  const safeXp = Math.max(0, Math.min(150, Math.round(session.xpAwarded || 0)));
+  const safeCoins = Math.max(0, Math.min(45, Math.round(session.coinsAwarded || 0)));
+  const statCategory = mapFocusCategoryToStatCategory(session.category);
+
+  let leveledUp = false;
+  if (safeXp > 0) {
+    const xpRes = addXp(nextState, safeXp, statCategory);
+    nextState = xpRes.newState;
+    leveledUp = xpRes.leveledUp;
+  }
+
+  if (nextState.character && safeCoins > 0) {
+    const nextBalance = nextState.character.coins + safeCoins;
+    nextState = {
+      ...nextState,
+      character: {
+        ...nextState.character,
+        coins: nextBalance
+      },
+      coinTransactions: appendCoinTransaction(nextState.coinTransactions, {
+        type: 'earn',
+        amount: safeCoins,
+        balanceAfter: nextBalance,
+        source: `Focus Session (${Math.round(session.actualFocusedMinutes)}m): ${session.taskTitle.slice(0, 42)}`,
+        referenceId: session.id
+      })
+    };
+  }
+
+  // Contribute real focused hours to linked Mission stats (without altering quests or granting quest rewards)
+  if (session.linkedMissionId && nextState.missions && nextState.missions.length > 0) {
+    const addedHours = Math.round((session.actualFocusedSeconds / 3600) * 100) / 100;
+    nextState = {
+      ...nextState,
+      missions: nextState.missions.map((m) => {
+        if (m.id !== session.linkedMissionId) return m;
+        const stats = { ...(m.stats || {}) };
+        if (typeof stats.deepWorkHours === 'number' || m.id === 'creator') {
+          stats.deepWorkHours = Math.round(((stats.deepWorkHours || 0) + addedHours) * 100) / 100;
+        } else {
+          stats.studyHours = Math.round(((stats.studyHours || 0) + addedHours) * 100) / 100;
+        }
+        return {
+          ...m,
+          stats
+        };
+      })
+    };
+  }
+
+  return {
+    applied: true,
+    rewardsGranted: safeXp > 0 || safeCoins > 0,
+    leveledUp,
+    newState: nextState
+  };
+}
+
 

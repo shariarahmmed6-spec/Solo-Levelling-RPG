@@ -29,9 +29,11 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
     if (initialTheme && THEME_DEFINITIONS[initialTheme]) {
       return initialTheme;
     }
-    const saved = localStorage.getItem('arise_theme') as ThemeMode | null;
-    if (saved && THEME_DEFINITIONS[saved]) {
-      return saved;
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('arise_theme') as ThemeMode | null;
+      if (saved && THEME_DEFINITIONS[saved]) {
+        return saved;
+      }
     }
     return 'dark-cyber';
   });
@@ -51,7 +53,10 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', theme);
-    localStorage.setItem('arise_theme', theme);
+    root.style.colorScheme = theme === 'white-standard' ? 'light' : 'dark';
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('arise_theme', theme);
+    }
 
     root.style.setProperty('--theme-bg-primary', tokens.background.primary);
     root.style.setProperty('--theme-bg-inset', tokens.background.inset);
@@ -76,12 +81,52 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
     root.style.setProperty('--theme-success', tokens.success);
     root.style.setProperty('--theme-warning', tokens.warning);
     root.style.setProperty('--theme-danger', tokens.danger);
+
+    const finishVars: Record<string, string | undefined> = {
+      '--theme-finish-canvas-gradient': tokens.finish?.canvasGradient,
+      '--theme-finish-rail-gradient': tokens.finish?.railGradient,
+      '--theme-finish-card-gradient': tokens.finish?.cardGradient,
+      '--theme-finish-card-specular-shadow': tokens.finish?.cardSpecularShadow,
+      '--theme-finish-card-hover-shadow': tokens.finish?.cardHoverShadow,
+      '--theme-finish-subtle-gradient': tokens.finish?.subtleGradient,
+      '--theme-finish-subtle-shadow': tokens.finish?.subtleShadow,
+      '--theme-finish-inset-shadow': tokens.finish?.insetShadow,
+      '--theme-finish-btn-primary-gradient': tokens.finish?.buttonPrimaryGradient,
+      '--theme-finish-btn-primary-hover-gradient': tokens.finish?.buttonPrimaryHoverGradient,
+      '--theme-finish-btn-primary-shadow': tokens.finish?.buttonPrimaryShadow,
+      '--theme-finish-btn-primary-hover-shadow': tokens.finish?.buttonPrimaryHoverShadow,
+      '--theme-finish-btn-secondary-gradient': tokens.finish?.buttonSecondaryGradient,
+      '--theme-finish-btn-secondary-shadow': tokens.finish?.buttonSecondaryShadow,
+      '--theme-finish-progress-gradient': tokens.finish?.progressGradient,
+      '--theme-finish-selected-shadow': tokens.finish?.selectedSurfaceShadow
+    };
+
+    const typographyVars: Record<string, string | undefined> = {
+      '--theme-font-display': tokens.typography?.display,
+      '--theme-font-body': tokens.typography?.body,
+      '--theme-font-mono': tokens.typography?.mono,
+      '--theme-font-display-weight': tokens.typography?.displayWeight,
+      '--theme-font-display-tracking': tokens.typography?.displayTracking,
+      '--theme-font-display-leading': tokens.typography?.displayLineHeight,
+      '--theme-font-body-leading': tokens.typography?.bodyLineHeight,
+      '--theme-font-mono-tracking': tokens.typography?.monoTracking
+    };
+
+    for (const [varName, value] of Object.entries({ ...finishVars, ...typographyVars })) {
+      if (value) {
+        root.style.setProperty(varName, value);
+      } else {
+        root.style.removeProperty(varName);
+      }
+    }
   }, [theme, tokens]);
 
   const setTheme = (newTheme: ThemeMode) => {
     if (!THEME_DEFINITIONS[newTheme]) return;
     setThemeState(newTheme);
-    localStorage.setItem('arise_theme', newTheme);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('arise_theme', newTheme);
+    }
     if (onThemeChange) {
       onThemeChange(newTheme);
     }

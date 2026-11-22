@@ -126,6 +126,7 @@ export const QuestCompletionConfirmModal: React.FC<QuestCompletionConfirmModalPr
           <button
             id="quest-confirm-submit-btn"
             type="button"
+            data-important-action="true"
             disabled={isSubmitting}
             onClick={onConfirm}
             className="min-h-[44px] px-3.5 py-2.5 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-mono text-[11px] font-semibold uppercase tracking-wider rounded-[2px] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"

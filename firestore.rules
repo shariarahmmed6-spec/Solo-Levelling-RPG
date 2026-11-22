@@ -43,6 +43,64 @@ service cloud.firestore {
       allow read: if true;
     }
 
+    function isValidFocusSession(data, sessionId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'date', 'taskTitle', 'category', 'sessionType', 'phase',
+          'plannedMinutes', 'actualFocusedSeconds', 'actualFocusedMinutes',
+          'startedAt', 'endedAt', 'status', 'xpAwarded', 'coinsAwarded'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'date', 'taskTitle', 'category', 'sessionType', 'phase',
+          'plannedMinutes', 'actualFocusedSeconds', 'actualFocusedMinutes',
+          'startedAt', 'endedAt', 'status', 'linkedGoalId', 'linkedGoalTitle',
+          'linkedMissionId', 'linkedQuestId', 'linkedTaskId', 'xpAwarded', 'coinsAwarded'
+        ]) &&
+        data.id == sessionId &&
+        data.userId == request.auth.uid &&
+        data.date is string && data.date.size() == 10 &&
+        data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 160 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.sessionType in ['pomodoro', 'deep', 'extended', 'custom'] &&
+        data.phase == 'focus' &&
+        data.plannedMinutes is number && data.plannedMinutes >= 1 && data.plannedMinutes <= 240 &&
+        data.actualFocusedSeconds is number && data.actualFocusedSeconds >= 0 && data.actualFocusedSeconds <= (data.plannedMinutes * 60 + 5) &&
+        data.actualFocusedMinutes is number && data.actualFocusedMinutes >= 0 && data.actualFocusedMinutes <= 241 &&
+        data.startedAt is string && data.startedAt.size() <= 40 &&
+        data.endedAt is string && data.endedAt.size() <= 40 &&
+        data.status in ['completed', 'interrupted'] &&
+        data.xpAwarded is number && data.xpAwarded >= 0 && data.xpAwarded <= 150 &&
+        data.coinsAwarded is number && data.coinsAwarded >= 0 && data.coinsAwarded <= 45;
+    }
+
+    function isValidUserGoal(data, goalId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'text', 'category', 'priority',
+          'missionName', 'status', 'isPrimary', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'text', 'category', 'priority',
+          'missionName', 'description', 'target', 'status',
+          'isPrimary', 'createdAt', 'updatedAt', 'pausedAt', 'archivedAt'
+        ]) &&
+        data.id is string && data.id == goalId &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.text is string && data.text.size() >= 2 && data.text.size() <= 140 &&
+        data.category in [
+          'Education', 'Fitness', 'Faith', 'Finance', 'Career',
+          'Business', 'Skills', 'Health', 'Personal Growth'
+        ] &&
+        data.priority is number && data.priority >= 1 && data.priority <= 50 &&
+        data.missionName is string && data.missionName.size() >= 1 && data.missionName.size() <= 100 &&
+        data.status in ['active', 'paused', 'archived'] &&
+        data.isPrimary is bool && (data.status == 'active' || data.isPrimary == false) &&
+        data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40 &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 500)) &&
+        (!('target' in data) || data.target == null || (data.target is string && data.target.size() <= 200)) &&
+        (!('pausedAt' in data) || data.pausedAt == null || (data.pausedAt is string && data.pausedAt.size() <= 40)) &&
+        (!('archivedAt' in data) || data.archivedAt == null || (data.archivedAt is string && data.archivedAt.size() <= 40));
+    }
+
     // User profile and cloud-save document
     match /users/{userId} {
       allow read, write: if isOwner(userId) && isValidId(userId);
@@ -50,6 +108,27 @@ service cloud.firestore {
       // Versioned recovery snapshots subcollection
       match /backups/{backupId} {
         allow read, write: if isOwner(userId) && isValidId(backupId);
+      }
+
+      // Immutable Focus Command Center session ledger (strictly owner-private, anti-manipulation bounds)
+      match /focus_sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(request.resource.data, sessionId);
+        allow update, delete: if false;
+      }
+
+      // Owner-private User Goals subcollection (strict ownership, schema, and immutability checks)
+      match /goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(goalId) && isValidUserGoal(request.resource.data, goalId);
+        allow update: if isOwner(userId) && isValidId(goalId) &&
+          isValidUserGoal(request.resource.data, goalId) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(userId) && isValidId(goalId);
       }
     }
 

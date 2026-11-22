@@ -41,12 +41,27 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
   soundEnabled,
   totalFragmentsCollected
 }) => {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, tokens: activeTokens } = useTheme();
   const [confirmModal, setConfirmModal] = useState<ThemeCatalogItem | null>(null);
   const [paletteModalItem, setPaletteModalItem] = useState<ThemeCatalogItem | null>(null);
   const [isPurchasing, setIsPurchasing] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(null);
   const purchaseGuardRef = useRef(false);
+
+  const orderedThemes = React.useMemo(() => {
+    const priorityOrder: Partial<Record<ThemeMode, number>> = {
+      'neon-blue': 0,
+      'monarch-purple': 1,
+      'white-standard': 2,
+      'dark-cyber': 3
+    };
+    return [...THEME_CATALOG].sort((a, b) => {
+      const pa = priorityOrder[a.id] ?? 100;
+      const pb = priorityOrder[b.id] ?? 100;
+      if (pa !== pb) return pa - pb;
+      return 0;
+    });
+  }, []);
 
   // Close open modals on Escape key
   useEffect(() => {
@@ -192,7 +207,7 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
           </div>
           <h2 className="font-display text-lg text-[#FAFAFA] tracking-tight">System Themes</h2>
           <p className="text-xs text-[#A1A1AA]">
-            Select architectural presets calibrated for dark brutalist clarity.
+            Select architectural presets across brushed dark steel, honed slate, and crisp white industrial finishes.
           </p>
         </div>
 
@@ -240,7 +255,7 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
 
       {/* Themes Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {THEME_CATALOG.map((item) => {
+        {orderedThemes.map((item) => {
           const isUnlocked = isThemeUnlocked(item.id, unlockedThemes, totalFragmentsCollected);
           const isCurrentActive = theme === item.id;
           const canAfford = character.coins >= item.price;
@@ -249,10 +264,13 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
             100,
             Math.round((totalFragmentsCollected / ORIGIN_REQUIRED_FRAGMENTS) * 100)
           );
+          const previewBtnBg =
+            item.id === 'white-standard' ? '#111111' : item.tokens.accent.primary;
 
           return (
             <div
               key={item.id}
+              data-theme-card={item.id}
               className={`flex flex-col justify-between p-5 rounded-[2px] border transition-colors ${
                 isCurrentActive
                   ? 'border-[#DC2626] bg-[#121216]'
@@ -261,7 +279,9 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
             >
               <div>
                 <div className="flex items-center justify-between mb-3 font-mono text-[10px] uppercase tracking-wider">
-                  <span className="text-[#71717A] font-semibold">{item.rarity}</span>
+                  <span className="text-[#71717A] font-semibold">
+                    {item.category} · {item.rarity}
+                  </span>
                   {isCurrentActive && (
                     <span className="flex items-center gap-1 font-semibold text-[#DC2626]">
                       <Check className="w-3 h-3" /> Active
@@ -269,7 +289,71 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                   )}
                 </div>
 
-                <div className="mb-4 space-y-1.5">
+                {/* Live Miniature Visual Appearance Preview (strictly isolated in preset's own tokens) */}
+                <div data-palette-preview="true" className="mb-3.5">
+                  <div
+                    className="p-2.5 rounded-[2px] border space-y-2"
+                    style={{
+                      backgroundColor: item.tokens.background.primary,
+                      backgroundImage: item.tokens.finish?.canvasGradient,
+                      borderColor: item.tokens.border.default
+                    }}
+                  >
+                    <div
+                      className="p-2 rounded-[2px] border space-y-1.5"
+                      style={{
+                        backgroundColor: item.tokens.surface.card,
+                        backgroundImage: item.tokens.finish?.cardGradient,
+                        boxShadow: item.tokens.finish?.cardSpecularShadow,
+                        borderColor: item.tokens.border.strong
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="h-1.5 w-16 rounded-[1px]"
+                          style={{ backgroundColor: item.tokens.text.primary }}
+                        />
+                        <span
+                          className="text-[8px] font-mono uppercase tracking-wider font-semibold"
+                          style={{ color: item.tokens.accent.light }}
+                        >
+                          {item.id === 'white-standard' ? 'LIGHT' : 'DARK'}
+                        </span>
+                      </div>
+                      <div
+                        className="h-1 w-full rounded-[1px] overflow-hidden"
+                        style={{ backgroundColor: item.tokens.background.inset }}
+                      >
+                        <div
+                          className="h-full w-2/3"
+                          style={{
+                            backgroundColor: item.tokens.accent.primary,
+                            backgroundImage: item.tokens.finish?.progressGradient
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between pt-0.5">
+                        <span
+                          className="h-1 w-10 rounded-[1px]"
+                          style={{ backgroundColor: item.tokens.text.muted }}
+                        />
+                        <span
+                          className="px-1.5 py-0.5 rounded-[1px] text-[8px] font-mono font-semibold uppercase leading-none"
+                          style={{
+                            backgroundColor: previewBtnBg,
+                            backgroundImage: item.tokens.finish?.buttonPrimaryGradient,
+                            boxShadow: item.tokens.finish?.buttonPrimaryShadow,
+                            color: '#FFFFFF'
+                          }}
+                        >
+                          CTA
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mb-3.5 space-y-1.5">
                   <h3 className="font-display text-sm text-[#FAFAFA]">{item.name}</h3>
                   <p className="text-xs text-[#A1A1AA] leading-relaxed">{item.description}</p>
                 </div>
@@ -278,23 +362,34 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                   type="button"
                   onClick={() => handleOpenPalette(item)}
                   aria-label={`Inspect ${item.name} palette`}
-                  className="w-full flex items-center gap-2 mb-5 p-2.5 rounded-[2px] bg-[#08080A] border border-[#24242C] hover:border-[#383844] transition-colors cursor-pointer group text-left"
+                  className="w-full flex items-center gap-2 mb-4 p-2.5 rounded-[2px] bg-[#08080A] border border-[#24242C] hover:border-[#383844] transition-colors cursor-pointer group text-left"
                 >
-                  <div
-                    className="w-5 h-5 rounded-[1px] border border-[#383844] shrink-0"
-                    style={{ backgroundColor: item.colors.bg }}
-                    title="Canvas"
-                  />
-                  <div
-                    className="w-5 h-5 rounded-[1px] border border-[#383844] shrink-0"
-                    style={{ backgroundColor: item.colors.card }}
-                    title="Surface"
-                  />
-                  <div
-                    className="w-5 h-5 rounded-[1px] border border-[#383844] shrink-0"
-                    style={{ backgroundColor: item.colors.accent }}
-                    title="Accent"
-                  />
+                  <div data-palette-preview="true" className="flex items-center gap-2">
+                    <div
+                      className="w-5 h-5 rounded-[1px] border shrink-0"
+                      style={{
+                        backgroundColor: item.colors.bg,
+                        borderColor: item.tokens.border.strong
+                      }}
+                      title="Canvas"
+                    />
+                    <div
+                      className="w-5 h-5 rounded-[1px] border shrink-0"
+                      style={{
+                        backgroundColor: item.colors.card,
+                        borderColor: item.tokens.border.strong
+                      }}
+                      title="Surface"
+                    />
+                    <div
+                      className="w-5 h-5 rounded-[1px] border shrink-0"
+                      style={{
+                        backgroundColor: item.colors.accent,
+                        borderColor: item.tokens.border.strong
+                      }}
+                      title="Accent"
+                    />
+                  </div>
                   <span className="text-[10px] font-mono text-[#A1A1AA] group-hover:text-[#FAFAFA] ml-auto uppercase tracking-wider flex items-center gap-1.5 transition-colors">
                     <Eye className="w-3 h-3" />
                     <span>Palette</span>
@@ -434,15 +529,16 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
             data-palette-preview="true"
             className="max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 rounded-[2px] space-y-5 border"
             style={{
-              backgroundColor: '#121216',
-              borderColor: '#24242C',
-              color: '#FAFAFA'
+              backgroundColor: activeTokens.surface.card,
+              borderColor: activeTokens.border.default,
+              color: activeTokens.text.primary,
+              boxShadow: activeTokens.finish?.cardSpecularShadow
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <div
               className="flex items-start justify-between gap-3 pb-4 border-b"
-              style={{ borderColor: '#24242C' }}
+              style={{ borderColor: activeTokens.border.default }}
             >
               <div>
                 <div
@@ -452,7 +548,10 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                   <Palette className="w-3.5 h-3.5" />
                   <span>{paletteModalItem.category} · {paletteModalItem.rarity}</span>
                 </div>
-                <h3 className="font-display text-base mt-1" style={{ color: '#FAFAFA' }}>
+                <h3
+                  className="font-display text-base mt-1"
+                  style={{ color: activeTokens.text.primary }}
+                >
                   {paletteModalItem.name} Palette
                 </h3>
               </div>
@@ -461,7 +560,7 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                 onClick={() => setPaletteModalItem(null)}
                 aria-label="Close palette preview"
                 className="p-1.5 cursor-pointer"
-                style={{ color: '#A1A1AA' }}
+                style={{ color: activeTokens.text.secondary }}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -471,7 +570,7 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
             <div className="space-y-2">
               <div
                 className="text-[10px] font-mono uppercase tracking-wider"
-                style={{ color: '#71717A' }}
+                style={{ color: activeTokens.text.muted }}
               >
                 Live Interface Specimen
               </div>
@@ -479,6 +578,7 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                 className="p-4 rounded-[2px] border space-y-3"
                 style={{
                   backgroundColor: paletteModalItem.tokens.background.primary,
+                  backgroundImage: paletteModalItem.tokens.finish?.canvasGradient,
                   borderColor: paletteModalItem.tokens.border.default
                 }}
               >
@@ -486,50 +586,78 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                   className="p-3.5 rounded-[2px] border space-y-2.5"
                   style={{
                     backgroundColor: paletteModalItem.tokens.surface.card,
+                    backgroundImage: paletteModalItem.tokens.finish?.cardGradient,
+                    boxShadow: paletteModalItem.tokens.finish?.cardSpecularShadow,
                     borderColor: paletteModalItem.tokens.border.strong
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className="font-display text-xs"
-                      style={{ color: paletteModalItem.tokens.text.primary }}
+                      style={{
+                        color: paletteModalItem.tokens.text.primary,
+                        fontFamily: paletteModalItem.tokens.typography?.display,
+                        fontWeight: paletteModalItem.tokens.typography?.displayWeight,
+                        letterSpacing: paletteModalItem.tokens.typography?.displayTracking
+                      }}
                     >
                       Daily Command Status
                     </span>
                     <span
                       className="text-[10px] font-mono uppercase font-semibold"
-                      style={{ color: paletteModalItem.tokens.accent.light }}
+                      style={{
+                        color: paletteModalItem.tokens.accent.light,
+                        fontFamily: paletteModalItem.tokens.typography?.mono
+                      }}
                     >
                       +150 XP
                     </span>
                   </div>
                   <p
                     className="text-[11px] leading-relaxed"
-                    style={{ color: paletteModalItem.tokens.text.secondary }}
+                    style={{
+                      color: paletteModalItem.tokens.text.secondary,
+                      fontFamily: paletteModalItem.tokens.typography?.body
+                    }}
                   >
                     Surface hierarchy, typography contrast, and borders rendered with this preset.
                   </p>
                   <div
                     className="w-full h-1.5 rounded-[1px] overflow-hidden"
-                    style={{ backgroundColor: paletteModalItem.tokens.background.inset }}
+                    style={{
+                      backgroundColor: paletteModalItem.tokens.background.inset,
+                      boxShadow: paletteModalItem.tokens.finish?.insetShadow
+                    }}
                   >
                     <div
                       className="h-full w-2/3"
-                      style={{ backgroundColor: paletteModalItem.tokens.accent.primary }}
+                      style={{
+                        backgroundColor: paletteModalItem.tokens.accent.primary,
+                        backgroundImage: paletteModalItem.tokens.finish?.progressGradient
+                      }}
                     />
                   </div>
                   <div className="flex items-center justify-between pt-1">
                     <span
                       className="text-[10px] font-mono"
-                      style={{ color: paletteModalItem.tokens.text.muted }}
+                      style={{
+                        color: paletteModalItem.tokens.text.muted,
+                        fontFamily: paletteModalItem.tokens.typography?.mono
+                      }}
                     >
                       SURFACE · BORDER · ACCENT
                     </span>
                     <span
                       className="px-2.5 py-1 rounded-[2px] text-[10px] font-mono font-semibold uppercase"
                       style={{
-                        backgroundColor: paletteModalItem.tokens.accent.primary,
-                        color: '#FAFAFA'
+                        backgroundColor:
+                          paletteModalItem.id === 'white-standard'
+                            ? '#111111'
+                            : paletteModalItem.tokens.accent.primary,
+                        backgroundImage: paletteModalItem.tokens.finish?.buttonPrimaryGradient,
+                        boxShadow: paletteModalItem.tokens.finish?.buttonPrimaryShadow,
+                        fontFamily: paletteModalItem.tokens.typography?.mono,
+                        color: '#FFFFFF'
                       }}
                     >
                       Action
@@ -543,15 +671,15 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
             <div className="space-y-2">
               <div
                 className="text-[10px] font-mono uppercase tracking-wider"
-                style={{ color: '#71717A' }}
+                style={{ color: activeTokens.text.muted }}
               >
                 Color Tokens &amp; UI Usage
               </div>
               <div
                 className="divide-y border rounded-[2px]"
                 style={{
-                  backgroundColor: '#0B0B0E',
-                  borderColor: '#24242C'
+                  backgroundColor: activeTokens.background.secondary,
+                  borderColor: activeTokens.border.default
                 }}
               >
                 {[
@@ -571,7 +699,7 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                     hex: paletteModalItem.tokens.surface.card
                   },
                   {
-                    label: 'Hover / Active Surface',
+                    label: 'Elevated / Active Surface',
                     usage: 'Elevated interactive rows and active tabs',
                     hex: paletteModalItem.tokens.surface.subtle
                   },
@@ -604,25 +732,34 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                   <div
                     key={row.label}
                     className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
-                    style={{ borderColor: '#24242C' }}
+                    style={{ borderColor: activeTokens.border.default }}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <span
                         className="w-5 h-5 rounded-[1px] border shrink-0"
-                        style={{ backgroundColor: row.hex, borderColor: '#383844' }}
+                        style={{
+                          backgroundColor: row.hex,
+                          borderColor: activeTokens.border.strong
+                        }}
                       />
                       <div className="min-w-0">
-                        <div className="font-mono text-[11px] font-semibold truncate" style={{ color: '#FAFAFA' }}>
+                        <div
+                          className="font-mono text-[11px] font-semibold truncate"
+                          style={{ color: activeTokens.text.primary }}
+                        >
                           {row.label}
                         </div>
-                        <div className="text-[11px] truncate" style={{ color: '#A1A1AA' }}>
+                        <div
+                          className="text-[11px] truncate"
+                          style={{ color: activeTokens.text.secondary }}
+                        >
                           {row.usage}
                         </div>
                       </div>
                     </div>
                     <span
                       className="font-mono text-[11px] tabular-nums shrink-0 uppercase"
-                      style={{ color: '#A1A1AA' }}
+                      style={{ color: activeTokens.text.secondary }}
                     >
                       {row.hex}
                     </span>
@@ -637,9 +774,9 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                 onClick={() => setPaletteModalItem(null)}
                 className="flex-1 min-h-[44px] py-2.5 px-4 rounded-[2px] text-xs font-mono font-semibold uppercase tracking-wider border cursor-pointer"
                 style={{
-                  backgroundColor: '#0B0B0E',
-                  borderColor: '#24242C',
-                  color: '#A1A1AA'
+                  backgroundColor: activeTokens.background.secondary,
+                  borderColor: activeTokens.border.default,
+                  color: activeTokens.text.secondary
                 }}
               >
                 Close Preview
@@ -655,8 +792,10 @@ export const ThemeStoreView: React.FC<ThemeStoreViewProps> = ({
                     }}
                     className="flex-1 min-h-[44px] py-2.5 px-4 rounded-[2px] text-xs font-mono font-semibold uppercase tracking-wider cursor-pointer"
                     style={{
-                      backgroundColor: '#DC2626',
-                      color: '#FAFAFA'
+                      backgroundColor:
+                        theme === 'white-standard' ? '#111111' : activeTokens.accent.primary,
+                      backgroundImage: activeTokens.finish?.buttonPrimaryGradient,
+                      color: '#FFFFFF'
                     }}
                   >
                     Activate Preset

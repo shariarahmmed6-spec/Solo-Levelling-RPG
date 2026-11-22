@@ -383,17 +383,35 @@ export function createPersonalizedMission(goal: UserGoal, index: number): Missio
 }
 
 /**
- * Generates personalized daily quests matching the user's prioritized goals
+ * Generates personalized daily quests matching the user's active prioritized goals.
+ * Strictly excludes paused and archived goals, prevents duplicates, orders Primary Goal first,
+ * and embeds immutable historical snapshots on each generated quest.
  */
 export function generateGoalQuests(goals: UserGoal[], dateStr: string): Quest[] {
   if (!goals || goals.length === 0) return [];
 
-  // Sort by priority (1 = highest)
-  const sorted = [...goals].sort((a, b) => a.priority - b.priority);
+  // Only active goals participate in daily quest generation
+  const activeGoals = goals.filter((g) => (g.status ?? 'active') === 'active' && Boolean(g.text?.trim()));
+  if (activeGoals.length === 0) return [];
+
+  // Sort Primary Goal first, then ascending priority (1 = highest)
+  const sorted = [...activeGoals].sort((a, b) => {
+    if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) {
+      return a.isPrimary ? -1 : 1;
+    }
+    return (a.priority || 99) - (b.priority || 99);
+  });
+
   const quests: Quest[] = [];
+  const seenGoalIds = new Set<string>();
 
   sorted.forEach((goal, idx) => {
-    const isTopPriority = idx === 0;
+    const safeGoalId = (goal.id || `g_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (seenGoalIds.has(safeGoalId)) return;
+    seenGoalIds.add(safeGoalId);
+
+    const isPrimary = Boolean(goal.isPrimary) || (idx === 0 && !sorted.some((g) => g.isPrimary));
+    const effectivePriority = idx + 1;
     const missionName = goal.missionName || generateMissionName(goal.text, goal.category);
     let categoryStat: keyof Character['stats'] = 'Discipline';
     let icon = '⚡';
@@ -433,18 +451,24 @@ export function generateGoalQuests(goals: UserGoal[], dateStr: string): Quest[] 
         icon = '🎯';
     }
 
-    const priorityBadge = isTopPriority ? ' [PRIORITY #1]' : ` [PRIORITY #${goal.priority}]`;
+    const priorityBadge = isPrimary ? ' [PRIORITY #1]' : ` [PRIORITY #${effectivePriority}]`;
+    const targetSuffix = goal.target?.trim() ? ` — Target: ${goal.target.trim()}` : '';
+    const diff = isPrimary ? 'hard' : 'medium';
 
-    const diff = isTopPriority ? 'hard' : 'medium';
     quests.push({
-      id: `q_goal_${dateStr}_${idx}`,
-      text: `${icon} ${missionName.toUpperCase()}${priorityBadge}: Execute dedicated action towards "${goal.text}" (45-90 min session)`,
+      id: `q_goal_${dateStr}_${safeGoalId}`,
+      text: `${icon} ${missionName.toUpperCase()}${priorityBadge}: Execute dedicated action towards "${goal.text}"${targetSuffix} (45-90 min session)`,
       difficulty: diff,
       category: categoryStat,
       completed: false,
       date: dateStr,
       xpReward: QUEST_REWARD_TIERS[diff].xp,
-      coinReward: QUEST_REWARD_TIERS[diff].coins
+      coinReward: QUEST_REWARD_TIERS[diff].coins,
+      goalId: goal.id,
+      goalTitleSnapshot: goal.text,
+      goalCategorySnapshot: goal.category,
+      goalPrioritySnapshot: effectivePriority,
+      isPrimaryGoal: isPrimary
     });
   });
 

@@ -1218,7 +1218,11 @@ export function evaluateSystemFragments(state: AppState): {
         shouldUnlock = totalPullups >= 50;
         break;
       case 29: // Vault theme
-        shouldUnlock = themeMode !== 'dark-cyber' && themeMode !== 'neon-blue' && themeMode !== 'monarch-purple';
+        shouldUnlock =
+          themeMode !== 'dark-cyber' &&
+          themeMode !== 'neon-blue' &&
+          themeMode !== 'monarch-purple' &&
+          themeMode !== 'white-standard';
         break;
       case 30: // 30-day streak
         shouldUnlock = maxStreak >= 30;

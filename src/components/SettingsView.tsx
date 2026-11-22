@@ -13,6 +13,7 @@ import {
   SOUND_EVENT_META
 } from '../utils/sound';
 import { useTheme } from '../context/ThemeContext';
+import { THEME_DEFINITIONS, getThemeCatalogItem } from '../data/themesData';
 import {
   Settings,
   Shield,
@@ -32,8 +33,16 @@ import {
   CheckCircle2,
   AlertCircle,
   Sliders,
-  Play
+  Play,
+  Target,
+  ChevronRight
 } from 'lucide-react';
+import {
+  getActiveUserGoals,
+  getArchivedUserGoals,
+  getPausedUserGoals,
+  getPrimaryUserGoal
+} from '../data/goalManagementData';
 import { PWAInstallButton } from './PWAInstallPrompt';
 import { ProfileAvatar, DEFAULT_ARISE_AVATAR } from './ProfileAvatar';
 import { ImageCropModal } from './identity/ImageCropModal';
@@ -49,6 +58,7 @@ interface SettingsViewProps {
   soundEnabled: boolean;
   onUpdateLifeCalendarSettings: (newSettings: Partial<LifeCalendarSettings>) => void;
   onUpdateAvatar?: (newAvatar: string) => Promise<void> | void;
+  onOpenManageGoals?: () => void;
 }
 
 const SOUND_CATEGORIES: SoundCategoryId[] = ['interface', 'progression', 'operations', 'social'];
@@ -74,9 +84,10 @@ export default function SettingsView({
   fullState,
   soundEnabled,
   onUpdateLifeCalendarSettings,
-  onUpdateAvatar
+  onUpdateAvatar,
+  onOpenManageGoals
 }: SettingsViewProps) {
-  const { theme: activeTheme, setTheme } = useTheme();
+  const { theme: activeTheme, setTheme, themeName } = useTheme();
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [showPinConfirm, setShowPinConfirm] = useState(false);
@@ -365,6 +376,55 @@ export default function SettingsView({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Goal Management Entry */}
+        {onOpenManageGoals && (
+          <div className="md:col-span-2 bg-[#121216] border border-[#24242C] rounded-[2px] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <h3 className="text-sm font-display text-[#FAFAFA] flex items-center gap-2">
+                <Target className="w-4 h-4 text-[#DC2626]" />
+                <span>Manage Personal Goals</span>
+              </h3>
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                Add, edit, reprioritize, pause, or archive your personal goals without re-running onboarding or losing completed history.
+              </p>
+              {(() => {
+                const activeCount = getActiveUserGoals(character?.goals).length;
+                const pausedCount = getPausedUserGoals(character?.goals).length;
+                const archivedCount = getArchivedUserGoals(character?.goals).length;
+                const primary = getPrimaryUserGoal(character?.goals);
+                return (
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-[11px] font-mono text-[#71717A] tabular-nums">
+                    <span className="text-[#FAFAFA]">{activeCount} Active</span>
+                    <span className="text-[#383844]">·</span>
+                    <span>{pausedCount} Paused</span>
+                    <span className="text-[#383844]">·</span>
+                    <span>{archivedCount} Archived</span>
+                    {primary && (
+                      <>
+                        <span className="text-[#383844]">·</span>
+                        <span className="text-[#DC2626] truncate max-w-xs">
+                          Primary: {primary.text}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                playSound('click', soundEnabled);
+                onOpenManageGoals();
+              }}
+              className="min-h-[42px] px-4 py-2 rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-mono text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            >
+              <span>Manage Goals</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Cloud Backup */}
         <div className="md:col-span-2">
           <CloudBackupCard
@@ -508,36 +568,117 @@ export default function SettingsView({
                 />
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex justify-between items-center text-xs">
-                  <span className="font-display text-zinc-300">Interface Contrast Profile</span>
-                  <span className="text-zinc-400 font-display">{activeTheme}</span>
+                  <span className="font-display text-zinc-300">Theme Preset</span>
+                  <span className="text-zinc-400 font-display">{themeName}</span>
                 </div>
-                <div className="grid grid-cols-3 gap-2 text-xs font-display">
+                <div className="grid grid-cols-2 gap-2.5 text-xs font-display">
                   {([
-                    { id: 'dark-cyber', label: 'ARISE Core', desc: 'Default' },
-                    { id: 'neon-blue', label: 'Steel Graphite', desc: 'High Contrast' },
-                    { id: 'monarch-purple', label: 'Sovereign Slate', desc: 'Low Glare' }
+                    { id: 'neon-blue', label: 'Steel Graphite', desc: 'Brushed Steel' },
+                    { id: 'monarch-purple', label: 'Sovereign Slate', desc: 'Honed Slate' },
+                    { id: 'white-standard', label: 'White Standard', desc: 'Light Industrial' },
+                    { id: 'dark-cyber', label: 'ARISE Core', desc: 'Default Dark' }
                   ] as const).map((preset) => {
                     const isActive = activeTheme === preset.id;
+                    const def = THEME_DEFINITIONS[preset.id];
+                    const ctaBg =
+                      preset.id === 'white-standard' ? '#111111' : def.tokens.accent.primary;
                     return (
                       <button
                         key={preset.id}
                         type="button"
+                        data-settings-theme={preset.id}
+                        aria-pressed={isActive}
                         onClick={() => {
                           setTheme(preset.id);
                           playSound('click', soundEnabled);
                         }}
-                        className={`py-2.5 px-2 border rounded-[2px] cursor-pointer transition-colors text-center ${
+                        className={`p-2.5 border rounded-[2px] cursor-pointer transition-colors text-left space-y-2 ${
                           isActive
-                            ? 'bg-red-600 border-red-600 text-white'
+                            ? 'bg-[#121216] border-[#DC2626] text-[#FAFAFA]'
                             : 'bg-[#0B0B0E] border-[#24242C] text-zinc-400 hover:text-white hover:border-[#383844]'
                         }`}
                       >
-                        <span className="block text-[11px]">{preset.label}</span>
-                        <span className={`block text-[10px] font-sans ${isActive ? 'text-red-100' : 'text-zinc-500'}`}>
-                          {preset.desc}
-                        </span>
+                        {/* Live Miniature Theme Appearance Preview */}
+                        <div data-palette-preview="true">
+                          <div
+                            className="p-1.5 rounded-[1px] border space-y-1.5"
+                            style={{
+                              backgroundColor: def.tokens.background.primary,
+                              backgroundImage: def.tokens.finish?.canvasGradient,
+                              borderColor: def.tokens.border.default
+                            }}
+                          >
+                            <div
+                              className="p-1.5 rounded-[1px] border flex items-center justify-between gap-1.5"
+                              style={{
+                                backgroundColor: def.tokens.surface.card,
+                                backgroundImage: def.tokens.finish?.cardGradient,
+                                borderColor: def.tokens.border.strong
+                              }}
+                            >
+                              <div className="space-y-1 flex-1 min-w-0">
+                                <div
+                                  className="h-1 w-3/4 rounded-[1px]"
+                                  style={{ backgroundColor: def.tokens.text.primary }}
+                                />
+                                <div
+                                  className="h-1 w-1/2 rounded-[1px]"
+                                  style={{ backgroundColor: def.tokens.accent.primary }}
+                                />
+                              </div>
+                              <span
+                                className="w-4 h-2.5 rounded-[1px] shrink-0"
+                                style={{
+                                  backgroundColor: ctaBg,
+                                  backgroundImage: def.tokens.finish?.buttonPrimaryGradient
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="min-w-0">
+                            <span className="block text-[11px] text-[#FAFAFA] truncate">
+                              {preset.label}
+                            </span>
+                            <span className="block text-[10px] font-sans text-[#71717A] truncate">
+                              {preset.desc}
+                            </span>
+                          </div>
+                          {isActive && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-mono font-semibold uppercase text-[#DC2626] shrink-0 pt-0.5">
+                              <Check className="w-3 h-3" />
+                              <span>Active</span>
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Palette Swatches */}
+                        {(() => {
+                          const catalogItem = getThemeCatalogItem(preset.id);
+                          const swatches = [
+                            catalogItem?.colors.bg ?? def.tokens.background.primary,
+                            catalogItem?.colors.card ?? def.tokens.surface.card,
+                            catalogItem?.colors.accent ?? def.tokens.accent.primary
+                          ];
+                          return (
+                            <div data-palette-preview="true" className="flex items-center gap-1 pt-0.5">
+                              {swatches.map((hex, idx) => (
+                                <span
+                                  key={`${preset.id}-swatch-${idx}`}
+                                  className="w-3 h-3 rounded-[1px] border"
+                                  style={{
+                                    backgroundColor: hex,
+                                    borderColor: def.tokens.border.strong
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          );
+                        })()}
                       </button>
                     );
                   })}
@@ -848,6 +989,8 @@ export default function SettingsView({
               <p className="text-xs text-red-400 font-display">Confirm permanent reset of local progress?</p>
               <div className="flex gap-2">
                 <button
+                  type="button"
+                  data-important-action="true"
                   onClick={() => {
                     onResetProgress();
                     setResetConfirm(false);

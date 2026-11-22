@@ -11,20 +11,32 @@ import {
   getFirestore,
   doc,
   getDoc,
+  getDocs,
   setDoc,
+  deleteDoc,
   collection,
   addDoc,
+  query,
+  where,
   getDocFromServer,
-  runTransaction
+  runTransaction,
+  writeBatch
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   AppState,
   CrateMilestoneClaim,
+  FocusSessionRecord,
   InventoryItem,
   SupplyCrateId,
-  ThemeMode
+  ThemeMode,
+  UserGoal
 } from '../types';
+import {
+  GoalReconciliationSummary,
+  normalizeUserGoals,
+  reconcileGoalsAndQuests
+} from '../data/goalManagementData';
 import {
   getThemeCatalogItem,
   isThemeUnlocked,
@@ -150,6 +162,7 @@ export interface CloudSaveData {
   lastSyncedAt: string;
   email?: string;
   displayName?: string;
+  goalsSubcollectionAuthoritative?: boolean;
 }
 
 import { getAvatarFromStorage } from '../utils/avatarStorage';
@@ -251,7 +264,8 @@ export async function fetchStateFromCloud(user: User): Promise<CloudSaveData | n
       avatar: data.avatar,
       lastSyncedAt: data.lastSyncedAt || data.updatedAt || new Date().toISOString(),
       email: data.email,
-      displayName: data.displayName
+      displayName: data.displayName,
+      goalsSubcollectionAuthoritative: Boolean(data.goalsSubcollectionAuthoritative)
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -1088,4 +1102,329 @@ export async function openSupplyCrateWithTransaction(
   }
 }
 
+/**
+ * Persists a validated, immutable Focus Command Center session record under
+ * `/users/{uid}/focus_sessions/{sessionId}` (idempotent via deterministic sessionId).
+ */
+export async function recordFocusSessionToCloud(
+  user: User,
+  session: FocusSessionRecord
+): Promise<boolean> {
+  if (!user?.uid || !session?.id) return false;
+  const path = `users/${user.uid}/focus_sessions/${session.id}`;
+  try {
+    const sessionRef = doc(db, 'users', user.uid, 'focus_sessions', session.id);
+    const existing = await getDoc(sessionRef);
+    if (existing.exists()) {
+      return true; // Idempotent: already recorded
+    }
 
+    const plannedMinutes = Math.max(1, Math.min(240, Math.round(session.plannedMinutes)));
+    const maxSec = plannedMinutes * 60 + 5;
+    const actualFocusedSeconds = Math.max(0, Math.min(maxSec, Math.round(session.actualFocusedSeconds)));
+    const actualFocusedMinutes = Math.round((actualFocusedSeconds / 60) * 10) / 10;
+
+    const payload: Record<string, unknown> = {
+      id: session.id.slice(0, 128),
+      userId: user.uid,
+      date: session.date.slice(0, 10),
+      taskTitle: (session.taskTitle || 'Focused Deep Work').slice(0, 160),
+      category: (session.category || 'Personal Development').slice(0, 60),
+      sessionType: session.sessionType,
+      phase: 'focus',
+      plannedMinutes,
+      actualFocusedSeconds,
+      actualFocusedMinutes,
+      startedAt: session.startedAt.slice(0, 40),
+      endedAt: session.endedAt.slice(0, 40),
+      status: session.status,
+      xpAwarded: Math.max(0, Math.min(150, Math.round(session.xpAwarded || 0))),
+      coinsAwarded: Math.max(0, Math.min(45, Math.round(session.coinsAwarded || 0)))
+    };
+
+    if (session.linkedGoalId) payload.linkedGoalId = session.linkedGoalId.slice(0, 128);
+    if (session.linkedGoalTitle) payload.linkedGoalTitle = session.linkedGoalTitle.slice(0, 160);
+    if (session.linkedMissionId) payload.linkedMissionId = session.linkedMissionId.slice(0, 128);
+    if (session.linkedQuestId) payload.linkedQuestId = session.linkedQuestId.slice(0, 128);
+    if (session.linkedTaskId) payload.linkedTaskId = session.linkedTaskId.slice(0, 128);
+
+    await setDoc(sessionRef, payload);
+    return true;
+  } catch (error) {
+    console.warn('[Firebase] Non-fatal focus session ledger write error:', path, error);
+    return false;
+  }
+}
+
+function buildValidatedUserGoalPayload(userId: string, goal: UserGoal): Record<string, unknown> {
+  const nowIso = new Date().toISOString();
+  const status = goal.status === 'paused' || goal.status === 'archived' ? goal.status : 'active';
+  const payload: Record<string, unknown> = {
+    id: goal.id.slice(0, 128),
+    userId,
+    text: goal.text.trim().slice(0, 140),
+    category: goal.category,
+    priority: Math.max(1, Math.min(50, Math.floor(goal.priority || 1))),
+    missionName: (goal.missionName || 'Personal Sovereignty Protocol').trim().slice(0, 100),
+    status,
+    isPrimary: status === 'active' ? Boolean(goal.isPrimary) : false,
+    createdAt: (goal.createdAt || nowIso).slice(0, 40),
+    updatedAt: (goal.updatedAt || nowIso).slice(0, 40)
+  };
+
+  if (goal.description && goal.description.trim().length > 0) {
+    payload.description = goal.description.trim().slice(0, 500);
+  }
+  if (goal.target && goal.target.trim().length > 0) {
+    payload.target = goal.target.trim().slice(0, 200);
+  }
+  if (status === 'paused') {
+    payload.pausedAt = (goal.pausedAt || nowIso).slice(0, 40);
+  }
+  if (status === 'archived') {
+    payload.archivedAt = (goal.archivedAt || nowIso).slice(0, 40);
+  }
+
+  return payload;
+}
+
+/**
+ * Persists a single user goal under `/users/{uid}/goals/{goalId}` strictly owned by `user.uid`.
+ */
+export async function syncUserGoalToCloud(
+  user: User,
+  goal: UserGoal
+): Promise<void> {
+  if (!user?.uid || !goal?.id) return;
+  const path = `users/${user.uid}/goals/${goal.id}`;
+  try {
+    const goalRef = doc(db, 'users', user.uid, 'goals', goal.id);
+    const payload = buildValidatedUserGoalPayload(user.uid, goal);
+    await setDoc(goalRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Syncs all goals in the user's unified goal list to `/users/{uid}/goals/{goalId}`.
+ */
+export async function syncAllUserGoalsToCloud(
+  user: User,
+  goals: UserGoal[]
+): Promise<void> {
+  if (!user?.uid || !Array.isArray(goals)) return;
+  for (const goal of goals) {
+    if (!goal?.id) continue;
+    await syncUserGoalToCloud(user, goal);
+  }
+}
+
+/**
+ * Deletes a goal document from `/users/{uid}/goals/{goalId}` without affecting historical quests or XP.
+ */
+export async function deleteUserGoalFromCloud(
+  user: User,
+  goalId: string
+): Promise<void> {
+  if (!user?.uid || !goalId) return;
+  const path = `users/${user.uid}/goals/${goalId}`;
+  try {
+    const goalRef = doc(db, 'users', user.uid, 'goals', goalId);
+    await deleteDoc(goalRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Fetches owner-private goals from `/users/{uid}/goals` scoped strictly by `userId == user.uid`.
+ */
+export async function fetchUserGoalsFromCloud(
+  user: User
+): Promise<UserGoal[]> {
+  if (!user?.uid) return [];
+  const path = `users/${user.uid}/goals`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'goals'),
+      where('userId', '==', user.uid)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as UserGoal);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Atomically commits the user's synchronized game state (goals, reconciled quests, missions,
+ * and Focus Command selection) together with all `/users/{uid}/goals/{goalId}` upserts and
+ * deletions in a single Firestore `writeBatch`. Strictly scoped to `user.uid` so partial
+ * failures cannot leave goals and quests inconsistent.
+ */
+export async function commitGoalSyncBatchToCloud(
+  user: User,
+  state: AppState,
+  options?: {
+    deletedGoalIds?: string[];
+  }
+): Promise<string> {
+  if (!user?.uid) {
+    throw new Error('Authentication required to synchronize goals.');
+  }
+
+  const path = `users/${user.uid}`;
+  const timestamp = new Date().toISOString();
+
+  try {
+    let resolvedAvatar = state.character?.avatar || '';
+    if (!resolvedAvatar || resolvedAvatar === DEFAULT_ARISE_AVATAR) {
+      try {
+        const localAvatar = await getAvatarFromStorage();
+        if (localAvatar) {
+          resolvedAvatar = localAvatar;
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
+    const normalizedGoals = state.character
+      ? normalizeUserGoals(state.character.goals, user.uid)
+      : [];
+
+    const stateToSave: AppState = {
+      ...state,
+      character: state.character
+        ? {
+            ...state.character,
+            avatar: resolvedAvatar || state.character.avatar || DEFAULT_ARISE_AVATAR,
+            goals: normalizedGoals
+          }
+        : null
+    };
+
+    const userDocData = JSON.parse(
+      JSON.stringify({
+        userId: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || '',
+        photoURL: user.photoURL || '',
+        avatar: resolvedAvatar,
+        gameState: stateToSave,
+        goalsSubcollectionAuthoritative: true,
+        lastSyncedAt: timestamp,
+        updatedAt: timestamp
+      })
+    );
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', user.uid), userDocData, { merge: true });
+
+    const currentGoalIds = new Set<string>();
+    for (const goal of normalizedGoals) {
+      if (!goal?.id) continue;
+      currentGoalIds.add(goal.id);
+      const goalRef = doc(db, 'users', user.uid, 'goals', goal.id);
+      batch.set(goalRef, buildValidatedUserGoalPayload(user.uid, goal));
+    }
+
+    const deletedIds = Array.from(new Set(options?.deletedGoalIds || [])).filter(
+      (id) => Boolean(id) && !currentGoalIds.has(id)
+    );
+    for (const delId of deletedIds) {
+      const goalRef = doc(db, 'users', user.uid, 'goals', delId);
+      batch.delete(goalRef);
+    }
+
+    await batch.commit();
+    return timestamp;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Reconciles the authenticated user's Daily Quests and Focus Command Center against the
+ * authoritative cloud Goals database (`/users/{uid}/goals`), cleans up stale subcollection
+ * entries if needed, and commits the reconciled state atomically.
+ */
+export async function reconcileUserGoalsAndQuestsInCloud(
+  user: User,
+  currentState: AppState,
+  dateStr: string
+): Promise<{
+  reconciledState: AppState;
+  summary: GoalReconciliationSummary;
+  syncedAt: string;
+}> {
+  if (!user?.uid) {
+    throw new Error('Authentication required to reconcile cloud goals.');
+  }
+
+  const [cloudProfile, cloudGoals] = await Promise.all([
+    fetchStateFromCloud(user),
+    fetchUserGoalsFromCloud(user)
+  ]);
+
+  const baseState = currentState.character
+    ? currentState
+    : cloudProfile?.gameState || currentState;
+
+  if (!baseState.character) {
+    const emptySummary: GoalReconciliationSummary = {
+      activeGoalsCount: 0,
+      addedQuestsCount: 0,
+      updatedQuestsCount: 0,
+      withdrawnQuestsCount: 0,
+      clearedFocusSelection: false,
+      focusSelectionNotice: null
+    };
+    return {
+      reconciledState: baseState,
+      summary: emptySummary,
+      syncedAt: new Date().toISOString()
+    };
+  }
+
+  // Determine authoritative goals:
+  // If local state already holds the user's current session goals and cloud subcollection is empty
+  // without authoritative flag, migrate local goals up; otherwise use the current goals list
+  // while removing any stale docs from `/users/{uid}/goals` that are no longer present.
+  const localGoals = normalizeUserGoals(baseState.character.goals, user.uid);
+  const authoritativeGoals =
+    cloudGoals.length > 0 && !currentState.character
+      ? normalizeUserGoals(cloudGoals, user.uid)
+      : localGoals;
+
+  const stateWithAuthoritativeGoals: AppState = {
+    ...baseState,
+    character: {
+      ...baseState.character,
+      goals: authoritativeGoals
+    }
+  };
+
+  const { newState, summary } = reconcileGoalsAndQuests(
+    stateWithAuthoritativeGoals,
+    dateStr,
+    user.uid
+  );
+
+  // Detect any orphaned cloud goal docs that were deleted locally/previously
+  const authoritativeIds = new Set((newState.character?.goals || []).map((g) => g.id));
+  const staleCloudGoalIds = cloudGoals
+    .map((g) => g.id)
+    .filter((id) => Boolean(id) && !authoritativeIds.has(id));
+
+  const syncedAt = await commitGoalSyncBatchToCloud(user, newState, {
+    deletedGoalIds: staleCloudGoalIds
+  });
+
+  return {
+    reconciledState: newState,
+    summary,
+    syncedAt
+  };
+}

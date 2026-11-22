@@ -4,18 +4,30 @@ export interface StatProgress {
   xpNeeded: number;
 }
 
+export type UserGoalStatus = 'active' | 'paused' | 'archived';
+
 export interface UserGoal {
   id: string;
   text: string;
   category: 'Education' | 'Fitness' | 'Faith' | 'Finance' | 'Career' | 'Business' | 'Skills' | 'Health' | 'Personal Growth';
   priority: number;
   missionName: string;
+  description?: string;
+  target?: string;
+  status?: UserGoalStatus;
+  isPrimary?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  pausedAt?: string | null;
+  archivedAt?: string | null;
+  userId?: string;
 }
 
 export type ThemeMode =
   | 'dark-cyber'
   | 'neon-blue'
   | 'monarch-purple'
+  | 'white-standard'
   | 'emerald-matrix'
   | 'crimson-protocol'
   | 'gold-commander'
@@ -88,6 +100,15 @@ export interface Character {
   };
 }
 
+export type QuestStatus = 'active' | 'completed' | 'cancelled';
+
+export type QuestCancellationReason =
+  | 'goal_paused'
+  | 'goal_archived'
+  | 'goal_deleted'
+  | 'goal_inactive'
+  | 'user_dismissed';
+
 export interface Quest {
   id: string;
   text: string;
@@ -98,6 +119,15 @@ export interface Quest {
   xpReward: number;
   coinReward: number;
   missionId?: 'hsc' | 'creator' | 'faith' | 'fitness' | string;
+  goalId?: string;
+  goalTitleSnapshot?: string;
+  goalCategorySnapshot?: UserGoal['category'];
+  goalPrioritySnapshot?: number;
+  isPrimaryGoal?: boolean;
+  goalSyncNotice?: string;
+  status?: QuestStatus;
+  cancelledAt?: string;
+  cancellationReason?: QuestCancellationReason;
 }
 
 export interface BossTask {
@@ -251,7 +281,17 @@ export interface LifeCalendarSettings {
 export interface DailyLifeArchive {
   date: string; // YYYY-MM-DD
   reflection?: string;
-  completedQuests: { id: string; text: string; category: string; difficulty: string; xpReward: number; coinReward: number }[];
+  completedQuests: {
+    id: string;
+    text: string;
+    category: string;
+    difficulty: string;
+    xpReward: number;
+    coinReward: number;
+    goalId?: string;
+    goalTitleSnapshot?: string;
+    goalCategorySnapshot?: UserGoal['category'];
+  }[];
   studyHours: number;
   workout: { pushups: number; pullups: number; squats: number; runKm: number; calories: number } | null;
   prayerCompleted: { fajr: boolean; dhuhr: boolean; asr: boolean; maghrib: boolean; isha: boolean } | null;
@@ -532,6 +572,130 @@ export interface ProgressionMilestone {
   unlockedFeatures: string[];
 }
 
+export type FocusSessionMode = 'pomodoro' | 'deep' | 'extended' | 'custom';
+export type FocusPhase = 'focus' | 'short_break' | 'long_break';
+export type FocusTimerStatus = 'running' | 'paused' | 'awaiting_break' | 'awaiting_focus';
+export type FocusTaskPriority = 'high' | 'medium' | 'low';
+export type FocusTaskCategory =
+  | 'Academic'
+  | 'Income'
+  | 'Programming'
+  | 'Personal Development'
+  | 'Fitness'
+  | 'Faith'
+  | 'Custom';
+
+export interface FocusSoundPreferences {
+  enabled: boolean;
+  focusStart: boolean;
+  focusComplete: boolean;
+  breakStart: boolean;
+  breakComplete: boolean;
+  sessionInterrupted: boolean;
+}
+
+export interface FocusCommandSettings {
+  mode: FocusSessionMode;
+  focusMinutes: number;
+  shortBreakMinutes: number;
+  longBreakMinutes: number;
+  sessionsBeforeLongBreak: number;
+  autoStartBreak: boolean;
+  autoStartNextFocus: boolean;
+  dailyTargetMinutes: number;
+  weeklyTargetMinutes: number;
+  notificationsEnabled: boolean;
+  sound: FocusSoundPreferences;
+}
+
+export interface FocusTask {
+  id: string;
+  title: string;
+  category: FocusTaskCategory;
+  priority: FocusTaskPriority;
+  estimatedMinutes: number;
+  completed: boolean;
+  completedAt?: string;
+  linkedGoalId?: string;
+  linkedGoalTitle?: string;
+  linkedMissionId?: string;
+  linkedQuestId?: string;
+  totalFocusedMinutes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FocusTargetSelection {
+  source: 'task' | 'goal' | 'quest' | 'free';
+  title: string;
+  category: string;
+  taskId?: string;
+  goalId?: string;
+  questId?: string;
+  missionId?: string;
+  connectedGoalTitle?: string;
+}
+
+export interface FocusPendingNotification {
+  id: string;
+  type: 'focus_complete' | 'break_complete' | 'session_interrupted';
+  title: string;
+  message: string;
+  minutesCompleted?: number;
+  nextPhase?: FocusPhase;
+  xpAwarded?: number;
+  coinsAwarded?: number;
+  createdAtMs: number;
+}
+
+export interface FocusActiveTimerState {
+  sessionId: string;
+  phase: FocusPhase;
+  status: FocusTimerStatus;
+  mode: FocusSessionMode;
+  plannedDurationSeconds: number;
+  startedAtMs: number;
+  targetEndAtMs: number;
+  pausedAtMs: number | null;
+  totalPausedMs: number;
+  remainingSecondsAtPause: number | null;
+  completedFocusCyclesInStreak: number;
+  targetSnapshot: FocusTargetSelection | null;
+  pendingNotification?: FocusPendingNotification | null;
+}
+
+export interface FocusSessionRecord {
+  id: string;
+  userId?: string;
+  date: string; // YYYY-MM-DD local date
+  taskTitle: string;
+  category: string;
+  sessionType: FocusSessionMode;
+  phase: 'focus';
+  plannedMinutes: number;
+  actualFocusedSeconds: number;
+  actualFocusedMinutes: number;
+  startedAt: string; // ISO
+  endedAt: string; // ISO
+  status: 'completed' | 'interrupted';
+  linkedGoalId?: string;
+  linkedGoalTitle?: string;
+  linkedMissionId?: string;
+  linkedQuestId?: string;
+  linkedTaskId?: string;
+  xpAwarded: number;
+  coinsAwarded: number;
+}
+
+export interface FocusCommandData {
+  settings: FocusCommandSettings;
+  tasks: FocusTask[];
+  selectedTarget: FocusTargetSelection | null;
+  activeTimer: FocusActiveTimerState | null;
+  sessions: FocusSessionRecord[];
+  selectionClearedNotice?: string | null;
+}
+
 export interface PersonalJourneyData {
   identity: PersonalIdentity;
   memories: JourneyMemory[];
@@ -575,5 +739,7 @@ export interface AppState {
   crateClaims?: CrateMilestoneClaim[];
   personalJourney?: PersonalJourneyData;
   coinTransactions?: CoinTransactionRecord[];
+  focusCommand?: FocusCommandData;
 }
+
 

@@ -258,6 +258,96 @@
         "claimedAt": { "type": "string" }
       },
       "required": ["userId", "cohort", "frameId", "claimedAt"]
+    },
+    "FocusSession": {
+      "title": "FocusSession",
+      "description": "Immutable verified Focus Command Center session record owned by a single user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 10 },
+        "taskTitle": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 60 },
+        "sessionType": { "type": "string", "enum": ["pomodoro", "deep", "extended", "custom"] },
+        "phase": { "type": "string", "enum": ["focus"] },
+        "plannedMinutes": { "type": "number" },
+        "actualFocusedSeconds": { "type": "number" },
+        "actualFocusedMinutes": { "type": "number" },
+        "startedAt": { "type": "string", "maxLength": 40 },
+        "endedAt": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["completed", "interrupted"] },
+        "linkedGoalId": { "type": "string", "maxLength": 128 },
+        "linkedGoalTitle": { "type": "string", "maxLength": 160 },
+        "linkedMissionId": { "type": "string", "maxLength": 128 },
+        "linkedQuestId": { "type": "string", "maxLength": 128 },
+        "linkedTaskId": { "type": "string", "maxLength": 128 },
+        "xpAwarded": { "type": "number" },
+        "coinsAwarded": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "date",
+        "taskTitle",
+        "category",
+        "sessionType",
+        "phase",
+        "plannedMinutes",
+        "actualFocusedSeconds",
+        "actualFocusedMinutes",
+        "startedAt",
+        "endedAt",
+        "status",
+        "xpAwarded",
+        "coinsAwarded"
+      ]
+    },
+    "UserGoal": {
+      "title": "UserGoal",
+      "description": "Owner-private personal goal driving Daily Quests, Focus Command Center, and Dashboard direction",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 140 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Education",
+            "Fitness",
+            "Faith",
+            "Finance",
+            "Career",
+            "Business",
+            "Skills",
+            "Health",
+            "Personal Growth"
+          ]
+        },
+        "priority": { "type": "number" },
+        "missionName": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 500 },
+        "target": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["active", "paused", "archived"] },
+        "isPrimary": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "pausedAt": { "type": "string", "maxLength": 40 },
+        "archivedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "userId",
+        "text",
+        "category",
+        "priority",
+        "missionName",
+        "status",
+        "isPrimary",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -268,6 +358,14 @@
     "/users/{userId}/backups/{backupId}": {
       "schema": "CloudBackup",
       "description": "Historical recovery snapshots"
+    },
+    "/users/{userId}/focus_sessions/{sessionId}": {
+      "schema": "FocusSession",
+      "description": "Immutable owner-private Focus Command Center session records"
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": "UserGoal",
+      "description": "Owner-private personal goals with full lifecycle status and primary goal designation"
     },
     "/user_guild_indexes/{userId}": {
       "schema": "UserGuildIndex",

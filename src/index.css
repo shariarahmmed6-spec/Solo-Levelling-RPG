@@ -152,10 +152,653 @@ html[data-theme]:not([data-theme="dark-cyber"]) .bg-red-950\/30:not([data-palett
   background-color: rgba(var(--theme-accent-rgb), 0.14) !important;
 }
 
+/* -------------------------------------------------------------
+   STEEL GRAPHITE (neon-blue) & SOVEREIGN SLATE (monarch-purple)
+   Deep near-black graphite/charcoal surfaces with restrained
+   glossy reflections and bold, saturated blue / purple accents
+   for buttons, selected navigation, borders, and active states.
+   Strictly scoped to these two presets only.
+   ------------------------------------------------------------- */
+html[data-theme="neon-blue"],
+html[data-theme="monarch-purple"] {
+  background-color: var(--theme-bg-primary);
+}
+
+html[data-theme="neon-blue"] body,
+html[data-theme="monarch-purple"] body,
+html[data-theme="neon-blue"] .bg-\[\#060608\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#060608\]:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-canvas-gradient) !important;
+  background-attachment: fixed;
+}
+
+/* Navigation rails, top bars & docked mobile nav — stay deep dark */
+html[data-theme="neon-blue"] aside.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] header.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] nav.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] aside.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] header.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] nav.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-rail-gradient) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+/* Selected desktop navigation items — bold cobalt blue / royal purple emphasis */
+html[data-theme="neon-blue"] aside nav button.bg-\[\#19191F\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] aside nav button.bg-\[\#19191F\]:not([data-palette-preview="true"] *) {
+  background-image: linear-gradient(
+    90deg,
+    rgba(var(--theme-accent-rgb), 0.22) 0%,
+    rgba(var(--theme-accent-rgb), 0.07) 100%
+  ) !important;
+  border-color: var(--theme-border-accent) !important;
+  box-shadow: var(--theme-finish-selected-shadow);
+}
+
+/* Secondary panels & metric tiles — deep dark with restrained hairline sheen */
+html[data-theme="neon-blue"] .bg-\[\#0B0B0E\]:not(aside):not(header):not(nav):not(button):not(input):not(textarea):not(select):not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#0B0B0E\]:not(aside):not(header):not(nav):not(button):not(input):not(textarea):not(select):not([data-palette-preview="true"] *) {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.022) 0%, rgba(255, 255, 255, 0) 58%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Primary cards, sections, modals & panels — rich near-black glossy depth */
+html[data-theme="neon-blue"] .bg-\[\#121216\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#121216\]:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-card-gradient) !important;
+  box-shadow: var(--theme-finish-card-specular-shadow);
+}
+
+html[data-theme="neon-blue"] .hover\:bg-\[\#121216\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .hover\:bg-\[\#121216\]:hover:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-card-gradient) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+html[data-theme="neon-blue"] button.bg-\[\#121216\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#121216\]:not(:disabled):hover:not([data-palette-preview="true"] *) {
+  box-shadow: var(--theme-finish-card-hover-shadow);
+}
+
+/* Elevated interactive rows, active tabs & hover states */
+html[data-theme="neon-blue"] .bg-\[\#19191F\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .hover\:bg-\[\#19191F\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#19191F\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .hover\:bg-\[\#19191F\]:hover:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-subtle-gradient) !important;
+  box-shadow: var(--theme-finish-subtle-shadow);
+}
+
+/* Recessed inset wells, stat tiles & form inputs */
+html[data-theme="neon-blue"] .bg-\[\#08080A\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#08080A\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] input.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] textarea.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] select.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] input.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] textarea.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] select.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *) {
+  box-shadow: var(--theme-finish-inset-shadow);
+}
+
+/* Secondary / subtle bordered surfaces & hairline separators */
+html[data-theme="neon-blue"] .border-\[\#1E1E26\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .border-\[\#1C1C22\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .border-\[\#1E1E26\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .border-\[\#1C1C22\]:not([data-palette-preview="true"] *) {
+  border-color: var(--theme-border-subtle) !important;
+}
+
+/* Bold, clearly visible accent borders, links & tinted callouts */
+html[data-theme="neon-blue"] .border-\[\#DC2626\]\/70:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .border-\[\#DC2626\]\/60:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .border-\[\#DC2626\]\/70:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .border-\[\#DC2626\]\/60:not([data-palette-preview="true"] *) {
+  border-color: var(--theme-border-accent) !important;
+}
+
+html[data-theme="neon-blue"] .text-red-300:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .text-red-300:not([data-palette-preview="true"] *) {
+  color: var(--theme-accent-light) !important;
+}
+
+html[data-theme="neon-blue"] .bg-red-600\/10:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .bg-\[\#DC2626\]\/15:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .bg-\[\#DC2626\]\/10:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .bg-red-950\/40:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .bg-red-950\/30:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-red-600\/10:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#DC2626\]\/15:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#DC2626\]\/10:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-red-950\/40:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-red-950\/30:not([data-palette-preview="true"] *) {
+  background-color: rgba(var(--theme-accent-rgb), 0.18) !important;
+}
+
+/* Selected / active cards and highlighted containers */
+html[data-theme="neon-blue"] .bg-\[\#121216\].border-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .bg-\[\#0B0B0E\].border-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .bg-\[\#0B0B0E\].border-\[\#DC2626\]\/70:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#121216\].border-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#0B0B0E\].border-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .bg-\[\#0B0B0E\].border-\[\#DC2626\]\/70:not([data-palette-preview="true"] *) {
+  border-color: var(--theme-accent-primary) !important;
+  box-shadow: var(--theme-finish-selected-shadow);
+}
+
+/* Primary action buttons — bold saturated glossy cobalt blue / royal purple */
+html[data-theme="neon-blue"] button.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] button.bg-red-600:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] a.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-red-600:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] a.bg-\[\#DC2626\]:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-btn-primary-gradient) !important;
+  box-shadow: var(--theme-finish-btn-primary-shadow);
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, filter 160ms ease, transform 120ms ease;
+}
+
+html[data-theme="neon-blue"] button.bg-\[\#DC2626\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] button.bg-red-600:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] a.bg-\[\#DC2626\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#DC2626\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-red-600:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] a.bg-\[\#DC2626\]:hover:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-btn-primary-hover-gradient) !important;
+  box-shadow: var(--theme-finish-btn-primary-hover-shadow);
+}
+
+html[data-theme="neon-blue"] button.bg-\[\#DC2626\]:not(:disabled):active:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] button.bg-red-600:not(:disabled):active:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#DC2626\]:not(:disabled):active:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-red-600:not(:disabled):active:not([data-palette-preview="true"] *) {
+  filter: brightness(0.95);
+  transform: translateY(0.5px);
+}
+
+/* Secondary / outlined buttons — dark machined bevel */
+html[data-theme="neon-blue"] button.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] button.bg-\[\#08080A\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#08080A\]:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-btn-secondary-gradient) !important;
+  box-shadow: var(--theme-finish-btn-secondary-shadow);
+}
+
+html[data-theme="neon-blue"] button.bg-\[\#0B0B0E\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] button.bg-\[\#08080A\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#0B0B0E\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] button.bg-\[\#08080A\]:not(:disabled):hover:not([data-palette-preview="true"] *) {
+  border-color: var(--theme-border-accent) !important;
+  box-shadow: var(--theme-finish-subtle-shadow);
+}
+
+/* Progress bars & active navigation indicator fills */
+html[data-theme="neon-blue"] div.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] div.bg-red-600:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] span.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] span.bg-red-600:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] div.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] div.bg-red-600:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] span.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] span.bg-red-600:not([data-palette-preview="true"] *) {
+  background-image: var(--theme-finish-progress-gradient) !important;
+}
+
+/* -------------------------------------------------------------
+   WHITE STANDARD (white-standard)
+   Premium light industrial Modern Brutalism: pure white glossy
+   surfaces, soft white structural canvas, light graphite borders,
+   deep black typography, bold black primary buttons with white
+   text, and ARISE red accents for highlights & important actions.
+   Strictly scoped to html[data-theme="white-standard"] only.
+   ------------------------------------------------------------- */
+html[data-theme="white-standard"] {
+  background-color: #FFFFFF;
+  color: #111111;
+  color-scheme: light;
+}
+
+html[data-theme="white-standard"] body,
+html[data-theme="white-standard"] .bg-\[\#060608\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#040405\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#09090B\]:not([data-palette-preview="true"] *) {
+  background-color: #FFFFFF !important;
+  background-image: var(--theme-finish-canvas-gradient) !important;
+  color: #111111;
+}
+
+/* Navigation rails, headers & docked mobile nav */
+html[data-theme="white-standard"] aside.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] header.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] nav.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *) {
+  background-color: #F7F7F7 !important;
+  background-image: var(--theme-finish-rail-gradient) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 1px 3px rgba(17, 17, 17, 0.04);
+}
+
+/* Secondary backgrounds & inset containers */
+html[data-theme="white-standard"] .bg-\[\#0B0B0E\]:not(aside):not(header):not(nav):not(button):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#08080A\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#0A0A0D\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#0D0D11\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#0E0E13\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#101014\]:not(button):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-zinc-950:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-zinc-900:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#091219\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#0B1412\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#110D17\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#151209\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#17120E\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#17130A\]:not([data-palette-preview="true"] *) {
+  background-color: #F7F7F7 !important;
+  box-shadow: var(--theme-finish-inset-shadow);
+}
+
+/* Card surfaces — pure white with restrained glossy specular highlight */
+html[data-theme="white-standard"] .bg-\[\#121216\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:bg-\[\#121216\]:hover:not([data-palette-preview="true"] *) {
+  background-color: #FFFFFF !important;
+  background-image: var(--theme-finish-card-gradient) !important;
+  box-shadow: var(--theme-finish-card-specular-shadow);
+}
+
+html[data-theme="white-standard"] button.bg-\[\#121216\]:not(:disabled):hover:not([data-palette-preview="true"] *) {
+  box-shadow: var(--theme-finish-card-hover-shadow);
+}
+
+/* Elevated surfaces & hover rows — light graphite-white (#F0F0F0) */
+html[data-theme="white-standard"] .bg-\[\#19191F\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#1A1A20\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#1C1C22\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#24242C\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#383844\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-zinc-800:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:bg-\[\#19191F\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:bg-\[\#1C1C22\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:bg-zinc-800:hover:not([data-palette-preview="true"] *) {
+  background-color: #F0F0F0 !important;
+  background-image: var(--theme-finish-subtle-gradient) !important;
+  box-shadow: var(--theme-finish-subtle-shadow);
+}
+
+/* Translucent modal backdrops / scrims */
+html[data-theme="white-standard"] .bg-black\/90:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-black\/85:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-black\/80:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-black\/75:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-black\/70:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-black\/65:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#060608\]\/85:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#060608\]\/90:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#060608\]\/95:not([data-palette-preview="true"] *) {
+  background-color: rgba(17, 17, 17, 0.46) !important;
+  background-image: none !important;
+}
+
+/* Soft red callout & warning surfaces */
+html[data-theme="white-standard"] .bg-\[\#120A0C\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#16090B\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#450A0A\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#450A0A\]\/40:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#7F1D1D\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-red-600\/10:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#DC2626\]\/15:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#DC2626\]\/10:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-red-950\/60:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-red-950\/40:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-red-950\/30:not([data-palette-preview="true"] *) {
+  background-color: rgba(220, 38, 38, 0.08) !important;
+  background-image: none !important;
+}
+
+html[data-theme="white-standard"] .hover\:bg-red-950\/30:hover:not([data-palette-preview="true"] *) {
+  background-color: rgba(220, 38, 38, 0.14) !important;
+}
+
+/* Borders & architectural dividers — light graphite (#D9D9D9 / #B5B5B5) */
+html[data-theme="white-standard"] .border-\[\#24242C\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#2A2A34\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#2E2E38\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#32323E\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-zinc-800:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .divide-\[\#24242C\] > :not(:first-child) {
+  border-color: #D9D9D9 !important;
+}
+
+html[data-theme="white-standard"] .border-\[\#1E1E26\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#1C1C22\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-zinc-900:not([data-palette-preview="true"] *) {
+  border-color: #E8E8E8 !important;
+}
+
+html[data-theme="white-standard"] .border-\[\#383844\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#3F3F46\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#52525B\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-zinc-700:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:border-\[\#383844\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:border-\[\#3F3F46\]:hover:not([data-palette-preview="true"] *) {
+  border-color: #B5B5B5 !important;
+}
+
+html[data-theme="white-standard"] .border-white\/10:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-white\/15:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-white\/20:not([data-palette-preview="true"] *) {
+  border-color: rgba(17, 17, 17, 0.14) !important;
+}
+
+html[data-theme="white-standard"] .border-\[\#DC2626\]\/70:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .border-\[\#DC2626\]\/60:not([data-palette-preview="true"] *) {
+  border-color: rgba(220, 38, 38, 0.58) !important;
+}
+
+/* Active / selected card emphasis */
+html[data-theme="white-standard"] .bg-\[\#121216\].border-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#0B0B0E\].border-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-\[\#0B0B0E\].border-\[\#DC2626\]\/70:not([data-palette-preview="true"] *) {
+  box-shadow: var(--theme-finish-selected-shadow);
+}
+
+/* Dialogs & floating notices — crisp light architectural depth instead of heavy black shadows */
+html[data-theme="white-standard"] [role="dialog"] > div:not([data-palette-preview="true"]),
+html[data-theme="white-standard"] [role="status"].fixed:not([data-palette-preview="true"]) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 18px 40px -14px rgba(17, 17, 17, 0.2), 0 2px 6px rgba(17, 17, 17, 0.08) !important;
+}
+
+/* Typography Polarity — Deep Black (#111111), Dark Grey (#555555), Medium Grey (#888888) */
+html[data-theme="white-standard"] .text-white:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-\[\#FAFAFA\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-100:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-200:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-\[\#E4E4E7\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-\[\#D4D4D8\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:text-white:hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:text-\[\#FAFAFA\]:hover:not([data-palette-preview="true"] *) {
+  color: #111111 !important;
+}
+
+html[data-theme="white-standard"] .text-\[\#A1A1AA\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-300:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-400:not([data-palette-preview="true"] *) {
+  color: #555555 !important;
+}
+
+html[data-theme="white-standard"] .text-\[\#71717A\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-\[\#52525B\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-500:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-600:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-zinc-700:not([data-palette-preview="true"] *) {
+  color: #888888 !important;
+}
+
+html[data-theme="white-standard"] input::placeholder,
+html[data-theme="white-standard"] textarea::placeholder {
+  color: #888888 !important;
+}
+
+/* ARISE Red accents & text highlights */
+html[data-theme="white-standard"] .text-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-\[\#EF4444\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-red-500:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-red-400:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-red-300:not([data-palette-preview="true"] *) {
+  color: #DC2626 !important;
+}
+
+/* Inverted dark-mode white bars/buttons/badges -> bold black (#111111) with pure white text */
+html[data-theme="white-standard"] .bg-\[\#FAFAFA\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .bg-white:not([data-palette-preview="true"] *) {
+  background-color: #111111 !important;
+  color: #FFFFFF !important;
+}
+
+html[data-theme="white-standard"] .hover\:bg-\[\#E4E4E7\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .hover\:bg-zinc-200:hover:not([data-palette-preview="true"] *) {
+  background-color: #26262A !important;
+  color: #FFFFFF !important;
+}
+
+html[data-theme="white-standard"] .bg-\[\#FAFAFA\]:not([data-palette-preview="true"] *) *,
+html[data-theme="white-standard"] .bg-white:not([data-palette-preview="true"] *) *,
+html[data-theme="white-standard"] .text-\[\#08080A\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-\[\#060608\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .text-black:not([data-palette-preview="true"] *) {
+  color: #FFFFFF !important;
+}
+
+/* Primary Buttons — Bold Glossy Black (#111111) with Pure White Text */
+html[data-theme="white-standard"] button.bg-\[\#DC2626\]:not([data-important-action="true"]):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-red-600:not([data-important-action="true"]):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] a.bg-\[\#DC2626\]:not([data-important-action="true"]):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-\[\#FAFAFA\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-white:not([data-palette-preview="true"] *) {
+  background-color: #111111 !important;
+  background-image: var(--theme-finish-btn-primary-gradient) !important;
+  border-color: #111111 !important;
+  color: #FFFFFF !important;
+  box-shadow: var(--theme-finish-btn-primary-shadow);
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+}
+
+html[data-theme="white-standard"] button.bg-\[\#DC2626\]:not([data-important-action="true"]):not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-red-600:not([data-important-action="true"]):not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] a.bg-\[\#DC2626\]:not([data-important-action="true"]):hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-\[\#FAFAFA\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-white:not(:disabled):hover:not([data-palette-preview="true"] *) {
+  background-color: #222226 !important;
+  background-image: var(--theme-finish-btn-primary-hover-gradient) !important;
+  box-shadow: var(--theme-finish-btn-primary-hover-shadow);
+  color: #FFFFFF !important;
+}
+
+/* Important Actions — Glossy ARISE Red (#DC2626) with Pure White Text */
+html[data-theme="white-standard"] button[data-important-action="true"]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] a[data-important-action="true"]:not([data-palette-preview="true"] *) {
+  background-color: #DC2626 !important;
+  background-image: linear-gradient(180deg, #EF4444 0%, #DC2626 50%, #B91C1C 100%) !important;
+  border-color: #B91C1C !important;
+  color: #FFFFFF !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -1px 0 rgba(127, 29, 29, 0.4), 0 3px 10px -2px rgba(220, 38, 38, 0.34);
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+}
+
+html[data-theme="white-standard"] button[data-important-action="true"]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] a[data-important-action="true"]:hover:not([data-palette-preview="true"] *) {
+  background-color: #B91C1C !important;
+  background-image: linear-gradient(180deg, #DC2626 0%, #B91C1C 55%, #991B1B 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 5px 14px -3px rgba(185, 28, 28, 0.42);
+  color: #FFFFFF !important;
+}
+
+/* Preserve crisp pure white text & icons inside all solid Black and ARISE Red buttons */
+html[data-theme="white-standard"] button.bg-\[\#DC2626\]:not([data-palette-preview="true"] *) *,
+html[data-theme="white-standard"] button.bg-red-600:not([data-palette-preview="true"] *) *,
+html[data-theme="white-standard"] a.bg-\[\#DC2626\]:not([data-palette-preview="true"] *) *,
+html[data-theme="white-standard"] button[data-important-action="true"]:not([data-palette-preview="true"] *) *,
+html[data-theme="white-standard"] button.bg-\[\#DC2626\]:hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-red-600:hover:not([data-palette-preview="true"] *) {
+  color: #FFFFFF !important;
+}
+
+html[data-theme="white-standard"] button.bg-\[\#DC2626\]:not(:disabled):active:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-red-600:not(:disabled):active:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button[data-important-action="true"]:not(:disabled):active:not([data-palette-preview="true"] *) {
+  transform: translateY(0.5px);
+}
+
+/* Secondary / outlined buttons — crisp glossy white with defined graphite border */
+html[data-theme="white-standard"] button.bg-\[\#0B0B0E\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-\[\#08080A\]:not([data-palette-preview="true"] *) {
+  background-color: #FFFFFF !important;
+  background-image: var(--theme-finish-btn-secondary-gradient) !important;
+  box-shadow: var(--theme-finish-btn-secondary-shadow);
+}
+
+html[data-theme="white-standard"] button.bg-\[\#0B0B0E\]:not(:disabled):hover:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] button.bg-\[\#08080A\]:not(:disabled):hover:not([data-palette-preview="true"] *) {
+  border-color: #B5B5B5 !important;
+  box-shadow: var(--theme-finish-card-hover-shadow);
+}
+
+/* Form controls */
+html[data-theme="white-standard"] input:not([type="range"]):not([type="checkbox"]):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] textarea:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] select:not([data-palette-preview="true"] *) {
+  background-color: #FFFFFF !important;
+  color: #111111 !important;
+  border-color: #D9D9D9 !important;
+  box-shadow: var(--theme-finish-inset-shadow);
+}
+
+html[data-theme="white-standard"] input:not([type="range"]):focus:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] textarea:not([data-palette-preview="true"] *):focus,
+html[data-theme="white-standard"] select:not([data-palette-preview="true"] *):focus {
+  border-color: #111111 !important;
+}
+
+/* Progress bars & linear fills stay ARISE Red */
+html[data-theme="white-standard"] div.bg-\[\#DC2626\]:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] div.bg-red-600:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] span.bg-\[\#DC2626\]:not([data-palette-preview="true"] *) {
+  background-color: #DC2626 !important;
+  background-image: var(--theme-finish-progress-gradient) !important;
+}
+
+/* Architectural grid overlay & scrollbars on pure white */
+html[data-theme="white-standard"] .tactical-grid {
+  background-image: linear-gradient(to right, rgba(17, 17, 17, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 17, 17, 0.045) 1px, transparent 1px);
+}
+
+html[data-theme="white-standard"] ::-webkit-scrollbar-track {
+  background: #F7F7F7;
+}
+
+html[data-theme="white-standard"] ::-webkit-scrollbar-thumb {
+  background: #C4C4C4;
+}
+
+html[data-theme="white-standard"] ::-webkit-scrollbar-thumb:hover {
+  background: #111111;
+}
+
+/* Inline SVG structural color adaptation (Legacy Tree & telemetry diagrams) */
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#0B0B0E"],
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#08080A"],
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#060608"] {
+  fill: #F7F7F7;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#121216"] {
+  fill: #FFFFFF;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#19191F"] {
+  fill: #F0F0F0;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#FAFAFA"] {
+  fill: #111111;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [stroke="#FAFAFA"] {
+  stroke: #111111;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [stroke="#24242C"] {
+  stroke: #D9D9D9;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [stroke="#383844"] {
+  stroke: #B5B5B5;
+}
+
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) [fill="#A1A1AA"] {
+  fill: #555555;
+}
+
 /* Display Typography (VCR OSD Mono with tabular alignment) */
 .font-display {
   font-family: "VCR OSD Mono", "JetBrains Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+/* -------------------------------------------------------------
+   INDIVIDUAL THEME TYPOGRAPHY SYSTEM
+   Strictly scoped ONLY to Steel Graphite (neon-blue),
+   Sovereign Slate (monarch-purple), and White Standard
+   (white-standard). ARISE Core (dark-cyber) never matches
+   these selectors and stays 100% locked to VCR OSD Mono.
+   ------------------------------------------------------------- */
+html[data-theme="neon-blue"],
+html[data-theme="neon-blue"] body,
+html[data-theme="monarch-purple"],
+html[data-theme="monarch-purple"] body,
+html[data-theme="white-standard"],
+html[data-theme="white-standard"] body {
+  font-family: var(--theme-font-body) !important;
+  line-height: var(--theme-font-body-leading, 1.5);
+}
+
+/* Body, descriptions, forms, inputs & sans text */
+html[data-theme="neon-blue"] .font-sans:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .font-sans:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .font-sans:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] input:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] textarea:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] select:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] input:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] textarea:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] select:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] input:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] textarea:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] select:not(.font-mono):not(.font-display):not([data-palette-preview="true"] *) {
+  font-family: var(--theme-font-body) !important;
+}
+
+/* Headings, titles, navigation, dialogs, quest headers & display elements */
+html[data-theme="neon-blue"] .font-display:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .font-display:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .font-display:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] h1:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] h2:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] h3:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] h4:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] h1:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] h2:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] h3:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] h4:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] h1:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] h2:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] h3:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] h4:not([data-palette-preview="true"] *) {
+  font-family: var(--theme-font-display) !important;
+  font-weight: var(--theme-font-display-weight);
+  letter-spacing: var(--theme-font-display-tracking);
+  line-height: var(--theme-font-display-leading);
+}
+
+/* Technical data: XP, coins, statistics, progression telemetry, timers, charts & SVG labels */
+html[data-theme="neon-blue"] .font-mono:not(h1):not(h2):not(h3):not(h4):not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .font-mono:not(h1):not(h2):not(h3):not(h4):not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .font-mono:not(h1):not(h2):not(h3):not(h4):not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] .tech-label:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] .tech-label:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] .tech-label:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] code:not([data-palette-preview="true"] *),
+html[data-theme="monarch-purple"] code:not([data-palette-preview="true"] *),
+html[data-theme="white-standard"] code:not([data-palette-preview="true"] *),
+html[data-theme="neon-blue"] svg:not([data-palette-preview="true"] *) text[font-family="monospace"],
+html[data-theme="monarch-purple"] svg:not([data-palette-preview="true"] *) text[font-family="monospace"],
+html[data-theme="white-standard"] svg:not([data-palette-preview="true"] *) text[font-family="monospace"] {
+  font-family: var(--theme-font-mono) !important;
+  letter-spacing: var(--theme-font-mono-tracking);
+}
+
+/* Steel Graphite (Barlow Condensed) optical scale calibration for compact uppercase display labels */
+html[data-theme="neon-blue"] nav .font-display:not([data-palette-preview="true"] *) {
   letter-spacing: 0.04em;
 }
 
@@ -398,6 +1041,21 @@ input[type="range"]::-moz-range-thumb {
 
 .animate-reward-reveal {
   animation: reward-reveal-rise 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes quest-disclosure-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-quest-reveal {
+  animation: quest-disclosure-reveal 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

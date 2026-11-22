@@ -6,7 +6,12 @@ export type PlayableSoundType =
   | 'reward'
   | 'bossDefeated'
   | 'heal'
-  | 'systemUnlock';
+  | 'systemUnlock'
+  | 'focusStart'
+  | 'focusComplete'
+  | 'breakStart'
+  | 'breakComplete'
+  | 'focusInterrupted';
 
 export const DEFAULT_SOUND_SETTINGS: SoundSettings = {
   masterEnabled: true,
@@ -118,6 +123,16 @@ function resolveCanonicalEvent(type: PlayableSoundType): SoundEventId {
       return 'allDailyComplete';
     case 'systemUnlock':
       return 'missionStart';
+    case 'focusStart':
+      return 'missionStart';
+    case 'focusComplete':
+      return 'missionComplete';
+    case 'breakStart':
+      return 'dailyLogin';
+    case 'breakComplete':
+      return 'xpEarned';
+    case 'focusInterrupted':
+      return 'failure';
     default:
       return type;
   }
@@ -427,5 +442,77 @@ export function playSound(
     }
   } catch (err) {
     console.warn('Audio playback skipped:', err);
+  }
+}
+
+export type FocusSoundCue =
+  | 'focusStart'
+  | 'focusComplete'
+  | 'breakStart'
+  | 'breakComplete'
+  | 'sessionInterrupted';
+
+/**
+ * Plays restrained architectural cues tailored for Focus Command Center events,
+ * honoring both global sound state and Focus-specific independent sound preferences.
+ */
+export function playFocusSound(
+  cue: FocusSoundCue,
+  globalSoundEnabled: boolean,
+  focusPrefs?: {
+    enabled: boolean;
+    focusStart: boolean;
+    focusComplete: boolean;
+    breakStart: boolean;
+    breakComplete: boolean;
+    sessionInterrupted: boolean;
+  }
+): void {
+  if (!globalSoundEnabled || !activeSoundSettings.masterEnabled) return;
+  if (focusPrefs) {
+    if (!focusPrefs.enabled) return;
+    if (!focusPrefs[cue]) return;
+  }
+
+  const vol = Math.max(0.02, (activeSoundSettings.volume / 100) * 0.18);
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    switch (cue) {
+      case 'focusStart': {
+        // Calm precision lock-in (D4 -> A4)
+        playTone(ctx, { startTime: now, duration: 0.16, freqStart: 293.66, type: 'sine', peakGain: vol * 0.45, attack: 0.018 });
+        playTone(ctx, { startTime: now + 0.09, duration: 0.28, freqStart: 440, type: 'sine', peakGain: vol * 0.42, attack: 0.02 });
+        break;
+      }
+      case 'focusComplete': {
+        // Dignified three-note resolution (A4 -> C#5 -> E5)
+        playTone(ctx, { startTime: now, duration: 0.22, freqStart: 440, type: 'sine', peakGain: vol * 0.5, attack: 0.02 });
+        playTone(ctx, { startTime: now + 0.11, duration: 0.26, freqStart: 554.37, type: 'triangle', peakGain: vol * 0.42, attack: 0.02 });
+        playTone(ctx, { startTime: now + 0.22, duration: 0.44, freqStart: 659.25, type: 'sine', peakGain: vol * 0.48, attack: 0.025 });
+        break;
+      }
+      case 'breakStart': {
+        // Soft descending exhale (E4 -> B3)
+        playTone(ctx, { startTime: now, duration: 0.26, freqStart: 329.63, type: 'sine', peakGain: vol * 0.34, attack: 0.03 });
+        playTone(ctx, { startTime: now + 0.14, duration: 0.36, freqStart: 246.94, type: 'sine', peakGain: vol * 0.3, attack: 0.035 });
+        break;
+      }
+      case 'breakComplete': {
+        // Gentle ascending readiness pulse (G4 -> D5)
+        playTone(ctx, { startTime: now, duration: 0.2, freqStart: 392, type: 'sine', peakGain: vol * 0.4, attack: 0.02 });
+        playTone(ctx, { startTime: now + 0.12, duration: 0.34, freqStart: 587.33, type: 'sine', peakGain: vol * 0.42, attack: 0.02 });
+        break;
+      }
+      case 'sessionInterrupted': {
+        // Quiet low release tone
+        playTone(ctx, { startTime: now, duration: 0.18, freqStart: 196, freqEnd: 146.83, type: 'sine', peakGain: vol * 0.35, attack: 0.015 });
+        break;
+      }
+    }
+  } catch (err) {
+    console.warn('Focus audio playback skipped:', err);
   }
 }

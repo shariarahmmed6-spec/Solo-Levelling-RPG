@@ -35,6 +35,12 @@ import {
   normalizePersonalJourney
 } from '../data/journeyData';
 import {
+  getActiveUserGoals,
+  getEligibleDailyQuests,
+  getPrimaryUserGoal,
+  getVisibleCompletedQuests
+} from '../data/goalManagementData';
+import {
   Trophy,
   Coins,
   Flame,
@@ -212,21 +218,26 @@ export default function Dashboard({
   const energyPercent = Math.min(100, Math.round(((character.energy ?? 0) / Math.max(1, character.maxEnergy ?? 50)) * 100));
   const xpPercent = Math.min(100, Math.round(((character.xp ?? 0) / Math.max(1, character.xpNeeded ?? 100)) * 100));
 
-  const todayQuests = useMemo(
-    () => quests.filter((q) => !q.date || q.date === todayStr),
+  const todayActiveQuests = useMemo(
+    () => getEligibleDailyQuests(quests, character.goals, todayStr),
+    [quests, character.goals, todayStr]
+  );
+  const todayCompletedQuests = useMemo(
+    () => getVisibleCompletedQuests(quests, todayStr),
     [quests, todayStr]
   );
-  const completedToday = todayQuests.filter((q) => q.completed).length;
-  const totalToday = todayQuests.length;
+  const completedToday = todayCompletedQuests.length;
+  const totalToday = todayActiveQuests.length + todayCompletedQuests.length;
   const questsPct = totalToday > 0 ? Math.round((completedToday / totalToday) * 100) : 0;
 
-  const featuredCommitments = useMemo(() => {
-    const pending = todayQuests.filter((q) => !q.completed);
-    const done = todayQuests.filter((q) => q.completed);
-    return [...pending, ...done].slice(0, 4);
-  }, [todayQuests]);
+  const featuredCommitments = useMemo(
+    () => [...todayActiveQuests, ...todayCompletedQuests].slice(0, 4),
+    [todayActiveQuests, todayCompletedQuests]
+  );
 
   const activeAmbitions = journey.identity.longTermAmbitions.filter((a) => a.status === 'active');
+  const activeUserGoals = useMemo(() => getActiveUserGoals(character.goals), [character.goals]);
+  const primaryGoal = useMemo(() => getPrimaryUserGoal(character.goals), [character.goals]);
   const todayReflection = journey.reflections.find((r) => r.date === todayStr);
   const reflectionDismissedToday = (journey.dashboardPreferences.dismissedReflectionDates || []).includes(todayStr);
 
@@ -583,8 +594,26 @@ export default function Dashboard({
             )}
           </div>
 
-          <div className="pt-4 border-t border-[#24242C] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            {activeAmbitions.length > 0 ? (
+          <div className="pt-4 border-t border-[#24242C] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {primaryGoal ? (
+              <div className="min-w-0 space-y-0.5">
+                <span className="text-[10px] font-mono text-[#DC2626] uppercase tracking-wider font-semibold flex items-center gap-1">
+                  <Star className="w-3 h-3 fill-[#DC2626]" />
+                  <span>
+                    Primary Goal · {primaryGoal.category}
+                    {activeUserGoals.length > 1 ? ` · +${activeUserGoals.length - 1} Active` : ''}
+                  </span>
+                </span>
+                <p className="text-xs font-semibold text-[#FAFAFA] truncate">
+                  {primaryGoal.text}
+                </p>
+                {primaryGoal.target && (
+                  <p className="text-[11px] text-[#71717A] truncate">
+                    Target: {primaryGoal.target}
+                  </p>
+                )}
+              </div>
+            ) : activeAmbitions.length > 0 ? (
               <div className="min-w-0">
                 <span className="text-[10px] font-mono text-[#71717A] uppercase tracking-wider block">
                   Active Ambition
@@ -595,17 +624,30 @@ export default function Dashboard({
               </div>
             ) : (
               <span className="text-xs text-[#71717A]">
-                No long-term ambitions added yet.
+                No active goals configured yet.
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => handleOpenJourney('becoming')}
-              className="text-xs font-mono text-[#DC2626] hover:text-[#FAFAFA] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-            >
-              <span>{journey.identity.futureSelfTitle ? 'Refine Direction' : 'Set Direction'}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigate('goals');
+                  playSound('click', soundEnabled);
+                }}
+                className="text-xs font-mono text-[#FAFAFA] hover:text-[#DC2626] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+              >
+                <Target className="w-3.5 h-3.5 text-[#DC2626]" />
+                <span>Manage Goals</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenJourney('becoming')}
+                className="text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+              >
+                <span>{journey.identity.futureSelfTitle ? 'Refine' : 'Set Direction'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -931,14 +973,27 @@ export default function Dashboard({
 
         {/* Mission Tracks (with Pause/Resume without erasing progress) */}
         <div className="pt-2 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.16em]">
-              Active Mission Tracks
-            </span>
-            <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
-              {missions.filter((m) => !journey.pausedMissionIds.includes(m.id)).length} Active ·{' '}
-              {missions.filter((m) => journey.pausedMissionIds.includes(m.id)).length} Paused
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.16em]">
+                Active Mission Tracks
+              </span>
+              <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
+                {missions.filter((m) => !journey.pausedMissionIds.includes(m.id)).length} Active ·{' '}
+                {missions.filter((m) => journey.pausedMissionIds.includes(m.id)).length} Paused
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate('goals');
+                playSound('click', soundEnabled);
+              }}
+              className="min-h-[34px] px-3 py-1 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Target className="w-3.5 h-3.5 text-[#DC2626]" />
+              <span>Manage Goals</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -6,6 +6,7 @@ import {
   PersonalJourneyData,
   Quest
 } from '../types';
+import { computeJourneyFocusSummary } from './focusCommandData';
 
 export const DEFAULT_VISIBLE_CATEGORIES: DashboardProgressCategory[] = [
   'study',
@@ -383,6 +384,28 @@ export function buildAccomplishmentsTimeline(state: AppState): TimelineAccomplis
       sourceLabel: 'Fitness Record',
       highlighted: highlightedIds.has(id)
     });
+  }
+
+  // 9. Achieved Focus Command milestones (only when real focus sessions exist)
+  const focusSessions = state.focusCommand?.sessions || [];
+  if (focusSessions.length > 0) {
+    const focusSummary = computeJourneyFocusSummary(focusSessions);
+    const latestFocusDate = focusSessions[0]?.date || '';
+    focusSummary.milestones
+      .filter((m) => m.achieved)
+      .forEach((m) => {
+        const id = `focus_ms_${m.id}`;
+        items.push({
+          id,
+          date: latestFocusDate,
+          title: m.title,
+          detail: `${m.detail} (${focusSummary.totalFocusedHours}h total verified focus across ${focusSummary.completedSessions} completed sessions.)`,
+          category: 'Focus',
+          source: 'recorded',
+          sourceLabel: 'Focus Milestone',
+          highlighted: highlightedIds.has(id)
+        });
+      });
   }
 
   return items.sort((a, b) => {

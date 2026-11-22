@@ -24,6 +24,7 @@ interface AnalyticsViewProps {
 
 export default function AnalyticsView({ character, xpHistory }: AnalyticsViewProps) {
   const { tokens } = useTheme();
+  const chartFont = tokens.typography?.mono || 'monospace';
 
   const generateSevenDayXpData = () => {
     const data = [];
@@ -109,8 +110,8 @@ export default function AnalyticsView({ character, xpHistory }: AnalyticsViewPro
             <ResponsiveContainer width="100%" height="100%">
               <RadarChart cx="50%" cy="50%" outerRadius="78%" data={radarData}>
                 <PolarGrid stroke={tokens.charts.grid} />
-                <PolarAngleAxis dataKey="subject" tick={{ fill: tokens.charts.text, fontSize: 10, fontFamily: 'monospace' }} />
-                <PolarRadiusAxis angle={30} domain={[0, 'auto']} tick={{ fill: tokens.text.muted, fontSize: 9, fontFamily: 'monospace' }} />
+                <PolarAngleAxis dataKey="subject" tick={{ fill: tokens.charts.text, fontSize: 10, fontFamily: chartFont }} />
+                <PolarRadiusAxis angle={30} domain={[0, 'auto']} tick={{ fill: tokens.text.muted, fontSize: 9, fontFamily: chartFont }} />
                 <Radar
                   name={character.name}
                   dataKey="Level"
@@ -145,16 +146,16 @@ export default function AnalyticsView({ character, xpHistory }: AnalyticsViewPro
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke={tokens.charts.grid} />
-                <XAxis dataKey="label" tick={{ fill: tokens.text.muted, fontSize: 10, fontFamily: 'monospace' }} />
-                <YAxis tick={{ fill: tokens.text.muted, fontSize: 10, fontFamily: 'monospace' }} />
+                <XAxis dataKey="label" tick={{ fill: tokens.text.muted, fontSize: 10, fontFamily: chartFont }} />
+                <YAxis tick={{ fill: tokens.text.muted, fontSize: 10, fontFamily: chartFont }} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#0B0B0E',
-                    borderColor: '#24242C',
+                    backgroundColor: tokens.charts.tooltipBg,
+                    borderColor: tokens.border.default,
                     borderRadius: '2px',
                     fontSize: '11px',
-                    fontFamily: 'monospace',
-                    color: '#FAFAFA'
+                    fontFamily: chartFont,
+                    color: tokens.text.primary
                   }}
                 />
                 <Area
