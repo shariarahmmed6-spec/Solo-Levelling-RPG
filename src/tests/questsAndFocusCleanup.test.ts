@@ -206,7 +206,8 @@ export function runQuestsAndFocusCleanupTests(): void {
         questPlanner: state.questPlanner,
         onUpdateQuestPlanner: () => {},
         fullState: state,
-        onUpdateJourney: () => {}
+        onUpdateJourney: () => {},
+        initialSectionTab: 'quests'
       })
     );
 
@@ -271,6 +272,7 @@ export function runQuestsAndFocusCleanupTests(): void {
         onUpdateQuestPlanner: () => {},
         fullState: state,
         onUpdateJourney: () => {},
+        initialSectionTab: 'quests',
         initialExpandedIds: [salahQuest.id]
       })
     );
@@ -301,6 +303,7 @@ export function runQuestsAndFocusCleanupTests(): void {
         onUpdateQuestPlanner: () => {},
         fullState: state,
         onUpdateJourney: () => {},
+        initialSectionTab: 'quests',
         initialCollapsedCategories: ['Devotion & Faith']
       })
     );

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode, SupplyCrateId, PersonalJourneyData, FocusCommandData, FocusSessionRecord } from './types';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { Achievement, AppState, Character, LifeCalendarSettings, UserGoal, Mission, ThemeMode, SupplyCrateId, PersonalJourneyData, FocusCommandData, FocusSessionRecord, DailyPlanData, PersonalTask, Quest } from './types';
 import {
   getInitialState,
   checkInDaily,
@@ -21,25 +21,63 @@ import {
   calculateMissionXpNeeded,
   getRankFromLevel,
   CrateOpenLoot,
-  applyFocusSessionToAppState
+  applyFocusSessionToAppState,
+  updateAchievements
 } from './utils/state';
+import {
+  MAX_PINNED_ACHIEVEMENTS,
+  computeBackfilledLifetimeCoinsEarned,
+  getAchievementRarity,
+  hydrateAchievementsAndLifetimeCoins,
+  normalizeAchievementsCatalog,
+  sanitizePinnedAchievementIds
+} from './data/achievementsData';
 import {
   QUEST_REWARD_TIERS,
   LevelUpCelebrationData,
   buildLevelUpCelebrationData,
   appendCoinTransaction
 } from './data/progressionData';
-import { playSound, playFocusSound, syncSoundSettings } from './utils/sound';
+import { playSound, playFocusSound, syncSoundSettings, warmUpAudioEngine } from './utils/sound';
+import {
+  STREAK_MILESTONES,
+  getCrossedStreakMilestones,
+  hasSeenCinematicEvent,
+  installAppFeelBehaviors,
+  markCinematicEventSeen,
+  normalizeMotionIntensity,
+  resolveEffectiveMotion,
+  seedSeenCinematicEvents,
+  syncHapticsEnabled,
+  syncVisualSettings,
+  triggerHaptic,
+  unmarkCinematicEventSeen
+} from './utils/appExperience';
+import {
+  RectSnapshot,
+  captureElementRect,
+  emitVisualEffect
+} from './utils/visualEffectsBus';
+import { AppSkeleton } from './components/AppSkeleton';
+import { EffectsErrorBoundary } from './components/effects/EffectsErrorBoundary';
+import type { CinematicEventPayload } from './components/CinematicTakeover';
+import { DEFAULT_LIFESPAN_YEARS, sanitizeLifespanYears } from './utils/lifeHorizon';
 import {
   advanceFocusTimerTick,
   computeRemainingSeconds,
   createDefaultFocusCommandData,
   formatCountdownMMSS,
   loadActiveTimerSnapshot,
+  mapQuestOrGoalCategoryToFocusCategory,
   normalizeFocusCommandData,
   persistActiveTimerSnapshot,
   sendFocusBrowserNotification
 } from './data/focusCommandData';
+import {
+  buildFocusTargetFromPersonalTask,
+  normalizeDailyPlanData
+} from './data/dailyPlanData';
+import { getConnectedGoalLabel, parseQuestDisplay } from './utils/questDisplay';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from './data/systemFragmentsData';
 import {
   getThemeCatalogItem,
@@ -63,7 +101,11 @@ import {
   getLocalDateKey
 } from './data/supplyCachesData';
 import { ProfileAvatar, DEFAULT_ARISE_AVATAR } from './components/ProfileAvatar';
-import { EditSystemIdentityModal } from './components/identity/EditSystemIdentityModal';
+const EditSystemIdentityModal = lazy(() =>
+  import('./components/identity/EditSystemIdentityModal').then((m) => ({
+    default: m.EditSystemIdentityModal
+  }))
+);
 import { saveAvatarToStorage, getAvatarFromStorage, removeAvatarFromStorage } from './utils/avatarStorage';
 import {
   auth,
@@ -81,27 +123,42 @@ import {
   recordFocusSessionToCloud,
   commitGoalSyncBatchToCloud,
   reconcileUserGoalsAndQuestsInCloud,
-  fetchUserGoalsFromCloud
+  fetchUserGoalsFromCloud,
+  fetchPersonalTasksFromCloud,
+  commitPersonalTasksBatchToCloud
 } from './services/firebase';
-import { syncUserGuildMemberFrame } from './services/guildService';
 import { User, onAuthStateChanged } from 'firebase/auth';
 
-import Dashboard from './components/Dashboard';
-import QuestsList from './components/QuestsList';
-import StatsView from './components/StatsView';
-import InventoryView from './components/InventoryView';
-import Trackers from './components/Trackers';
-import FocusMode from './components/FocusMode';
-import AchievementsView from './components/AchievementsView';
-import CalendarHeatmap from './components/CalendarHeatmap';
-import AnalyticsView from './components/AnalyticsView';
-import SettingsView from './components/SettingsView';
-import SystemInitialization from './components/SystemInitialization';
-import LifeCalendar from './components/LifeCalendar';
-import { LegacyTreeView } from './components/legacy/LegacyTreeView';
+const syncUserGuildMemberFrame = (uid: string, frameId: string, avatar?: string) => {
+  void import('./services/guildService')
+    .then((m) => m.syncUserGuildMemberFrame(uid, frameId, avatar))
+    .catch(() => {});
+};
+
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const QuestsList = lazy(() => import('./components/QuestsList'));
+const StatsView = lazy(() => import('./components/StatsView'));
+const InventoryView = lazy(() => import('./components/InventoryView'));
+const Trackers = lazy(() => import('./components/Trackers'));
+const FocusMode = lazy(() => import('./components/FocusMode'));
+const AchievementsView = lazy(() => import('./components/AchievementsView'));
+const CinematicTakeover = lazy(() => import('./components/CinematicTakeover'));
+const CinematicEffectsLayer = lazy(() => import('./components/effects/CinematicEffectsLayer'));
+const CalendarHeatmap = lazy(() => import('./components/CalendarHeatmap'));
+const AnalyticsView = lazy(() => import('./components/AnalyticsView'));
+const SettingsView = lazy(() => import('./components/SettingsView'));
+const SystemInitialization = lazy(() => import('./components/SystemInitialization'));
+const LifeCalendar = lazy(() => import('./components/LifeCalendar'));
+const LegacyTreeView = lazy(() =>
+  import('./components/legacy/LegacyTreeView').then((m) => ({ default: m.LegacyTreeView }))
+);
 import { INITIAL_LEGACY_TREE, evaluateLegacyTree } from './data/legacyTreeData';
-import { SystemUnlockTransition } from './components/SystemUnlockTransition';
-import { WelcomeOverlay } from './components/WelcomeOverlay';
+const SystemUnlockTransition = lazy(() =>
+  import('./components/SystemUnlockTransition').then((m) => ({ default: m.SystemUnlockTransition }))
+);
+const WelcomeOverlay = lazy(() =>
+  import('./components/WelcomeOverlay').then((m) => ({ default: m.WelcomeOverlay }))
+);
 import { calculateMissionDay } from './utils/missionDay';
 import { PWAInstallButton } from './components/PWAInstallPrompt';
 import {
@@ -111,9 +168,16 @@ import {
 } from './components/QuestCompletionGuard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ThemeProvider } from './context/ThemeContext';
-import { GuildHubView } from './components/guilds/GuildHubView';
-import { MyJourneyView, JourneyDimensionTab } from './components/journey/MyJourneyView';
-import { ManageGoalsView } from './components/goals/ManageGoalsView';
+const GuildHubView = lazy(() =>
+  import('./components/guilds/GuildHubView').then((m) => ({ default: m.GuildHubView }))
+);
+import type { JourneyDimensionTab } from './components/journey/MyJourneyView';
+const MyJourneyView = lazy(() =>
+  import('./components/journey/MyJourneyView').then((m) => ({ default: m.MyJourneyView }))
+);
+const ManageGoalsView = lazy(() =>
+  import('./components/goals/ManageGoalsView').then((m) => ({ default: m.ManageGoalsView }))
+);
 import { normalizePersonalJourney } from './data/journeyData';
 import {
   GoalDraftInput,
@@ -161,7 +225,7 @@ interface NavGroup {
   items: { id: string; label: string; icon: React.ComponentType<{ className?: string }> }[];
 }
 
-const NAV_GROUPS: NavGroup[] = [
+export const NAV_GROUPS: NavGroup[] = [
   {
     section: 'Command',
     items: [
@@ -204,11 +268,24 @@ const NAV_GROUPS: NavGroup[] = [
   }
 ];
 
-const MOBILE_PRIMARY_TABS = [
+export const VALID_NAV_TAB_IDS = new Set<string>(
+  NAV_GROUPS.flatMap((group) => group.items.map((item) => item.id))
+);
+
+export const ACTIVE_TAB_STORAGE_KEY = 'arise_active_tab';
+
+export function resolveRestoredActiveTab(storedTab?: string | null): string {
+  if (typeof storedTab === 'string' && VALID_NAV_TAB_IDS.has(storedTab)) {
+    return storedTab;
+  }
+  return 'dashboard';
+}
+
+export const MOBILE_PRIMARY_TABS = [
   { id: 'dashboard', label: 'Overview', icon: Home },
-  { id: 'journey', label: 'Journey', icon: Bookmark },
+  { id: 'guilds', label: 'Guilds', icon: Shield },
   { id: 'quests', label: 'Quests', icon: Compass },
-  { id: 'inventory', label: 'Vault', icon: Box }
+  { id: 'focus', label: 'Focus Command', icon: Clock }
 ];
 
 function AriseBrandMark({ className = 'w-5 h-5' }: { className?: string }) {
@@ -231,14 +308,19 @@ export function normalizeHydratedAppState(raw: any): AppState {
     ...raw,
     settings: {
       ...base.settings,
-      ...(raw.settings || {})
+      ...(raw.settings || {}),
+      motionIntensity: normalizeMotionIntensity(raw.settings?.motionIntensity),
+      particlesEnabled: raw.settings?.particlesEnabled ?? true,
+      batterySaverMode: Boolean(raw.settings?.batterySaverMode ?? false),
+      treeAnimationsEnabled: raw.settings?.treeAnimationsEnabled ?? true,
+      treeWindSoundEnabled: Boolean(raw.settings?.treeWindSoundEnabled ?? false)
     },
     streak: {
       ...base.streak,
       ...(raw.streak || {})
     },
     quests: Array.isArray(raw.quests) ? raw.quests : base.quests,
-    achievements: Array.isArray(raw.achievements) ? raw.achievements : base.achievements,
+    achievements: normalizeAchievementsCatalog(raw.achievements),
     inventory: Array.isArray(raw.inventory) ? raw.inventory : base.inventory,
     fitnessLogs: Array.isArray(raw.fitnessLogs) ? raw.fitnessLogs : base.fitnessLogs,
     learningLogs: Array.isArray(raw.learningLogs) ? raw.learningLogs : base.learningLogs,
@@ -262,11 +344,22 @@ export function normalizeHydratedAppState(raw: any): AppState {
       ? {
           ...base.lifeCalendarSettings!,
           ...raw.lifeCalendarSettings,
+          expectedLifespanYears: sanitizeLifespanYears(
+            raw.lifeCalendarSettings.expectedLifespanYears,
+            DEFAULT_LIFESPAN_YEARS
+          ),
+          birthDate:
+            typeof raw.lifeCalendarSettings.birthDate === 'string' && raw.lifeCalendarSettings.birthDate.trim().length > 0
+              ? raw.lifeCalendarSettings.birthDate.trim()
+              : (typeof raw.character?.birthDate === 'string' ? raw.character.birthDate.trim() : ''),
           customMilestones: Array.isArray(raw.lifeCalendarSettings.customMilestones)
             ? raw.lifeCalendarSettings.customMilestones
             : []
         }
-      : base.lifeCalendarSettings,
+      : {
+          ...base.lifeCalendarSettings!,
+          birthDate: typeof raw.character?.birthDate === 'string' ? raw.character.birthDate.trim() : ''
+        },
     lifeReflections: raw.lifeReflections && typeof raw.lifeReflections === 'object' ? raw.lifeReflections : {},
     lifeHistoryArchive: raw.lifeHistoryArchive && typeof raw.lifeHistoryArchive === 'object' ? raw.lifeHistoryArchive : {},
     systemFragments:
@@ -277,7 +370,18 @@ export function normalizeHydratedAppState(raw: any): AppState {
     crateHistory: Array.isArray(raw.crateHistory) ? raw.crateHistory : [],
     crateClaims: Array.isArray(raw.crateClaims) ? raw.crateClaims : [],
     coinTransactions: Array.isArray(raw.coinTransactions) ? raw.coinTransactions.slice(0, 100) : [],
-    focusCommand: normalizeFocusCommandData(raw.focusCommand)
+    focusCommand: normalizeFocusCommandData(raw.focusCommand),
+    dailyPlan: normalizeDailyPlanData(raw.dailyPlan, getTodayDateString()),
+    ...(() => {
+      const hydratedMeta = hydrateAchievementsAndLifetimeCoins(raw);
+      return {
+        achievements: hydratedMeta.achievements,
+        pinnedAchievementIds: hydratedMeta.pinnedAchievementIds,
+        revealedAchievementIds: hydratedMeta.revealedAchievementIds,
+        guildParticipationCount: hydratedMeta.guildParticipationCount,
+        attributeXpLog: hydratedMeta.attributeXpLog
+      };
+    })()
   };
 
   if (!parsed.missions || parsed.missions.length === 0) {
@@ -412,7 +516,7 @@ export function normalizeHydratedAppState(raw: any): AppState {
   const discoveredCount = updatedFragments.filter(f => f.discoveryDate !== null).length;
 
   if (!parsed.legacyTree) parsed.legacyTree = INITIAL_LEGACY_TREE;
-  const { updatedTree: evaluatedTree } = evaluateLegacyTree(parsed);
+  const { updatedTree: evaluatedTree } = evaluateLegacyTree(parsed, { initializeSeen: true });
   parsed.legacyTree = evaluatedTree;
 
   if (parsed.character) {
@@ -444,6 +548,9 @@ export function normalizeHydratedAppState(raw: any): AppState {
       parsed.character.equippedFrame,
       normalizedUnlocked
     );
+
+    // Backfill persistent lifetimeCoinsEarned cleanly without losing history
+    parsed.character.lifetimeCoinsEarned = computeBackfilledLifetimeCoinsEarned(parsed);
 
     // Existing-data reconciliation: align active quests & Focus Command selection with
     // current active goals without touching completed missions, XP, coins, or archives.
@@ -484,36 +591,221 @@ export default function App() {
     return getInitialState();
   });
 
-  const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    try {
+      return resolveRestoredActiveTab(sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY));
+    } catch {
+      return 'dashboard';
+    }
+  });
   const [journeyInitialTab, setJourneyInitialTab] = useState<JourneyDimensionTab>('built');
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      if (VALID_NAV_TAB_IDS.has(activeTab)) {
+        sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+      }
+    } catch {
+      // Ignore storage access errors in restricted contexts
+    }
+  }, [activeTab]);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [pinEntry, setPinEntry] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
 
-  const [levelUpAlert, setLevelUpAlert] = useState<LevelUpCelebrationData | null>(null);
   const [streakBrokenAlert, setStreakBrokenAlert] = useState<boolean>(false);
+  const [cinematicQueue, setCinematicQueue] = useState<CinematicEventPayload[]>([]);
+  const seenCinematicIdsRef = useRef<Set<string>>(new Set());
+  const pendingQuestOriginRef = useRef<RectSnapshot | null>(null);
+  const lastTrackedStreakRef = useRef<number | null>(null);
+  const [effectsReady, setEffectsReady] = useState<boolean>(false);
 
   const [isUnlocking, setIsUnlocking] = useState<boolean>(false);
   const [showWelcome, setShowWelcome] = useState<boolean>(false);
   const [isFirstDayOrUnlock, setIsFirstDayOrUnlock] = useState<boolean>(false);
   const [isEditIdentityOpen, setIsEditIdentityOpen] = useState<boolean>(false);
 
+  const enqueueCinematic = (payload: CinematicEventPayload) => {
+    if (seenCinematicIdsRef.current.has(payload.eventId) || hasSeenCinematicEvent(payload.eventId)) {
+      seenCinematicIdsRef.current.add(payload.eventId);
+      return;
+    }
+    seenCinematicIdsRef.current.add(payload.eventId);
+    markCinematicEventSeen(payload.eventId);
+    setCinematicQueue((prev) => {
+      if (prev.some((item) => item.eventId === payload.eventId)) return prev;
+      return [...prev, payload];
+    });
+  };
+
+  const dismissActiveCinematic = () => {
+    setCinematicQueue((prev) => prev.slice(1));
+  };
+
+  // Defer mounting the lazy visual effects layer until after initial paint settles
+  // so startup stays lean and never contributes to initial load request spikes.
+  useEffect(() => {
+    let cancelled = false;
+    const activate = () => {
+      if (!cancelled) setEffectsReady(true);
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(activate, { timeout: 650 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(activate, 380);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  // Install global native-app-like interaction guards, light button haptics, and Web Audio warm-up
+  useEffect(() => {
+    return installAppFeelBehaviors(() => {
+      warmUpAudioEngine();
+    });
+  }, []);
+
+  // Sync haptics toggle, motion intensity, particles, and battery saver mode
+  useEffect(() => {
+    syncHapticsEnabled(state.settings.vibrationEnabled);
+  }, [state.settings.vibrationEnabled]);
+
+  useEffect(() => {
+    syncVisualSettings({
+      motionIntensity: state.settings.motionIntensity,
+      particlesEnabled: state.settings.particlesEnabled,
+      batterySaverMode: state.settings.batterySaverMode
+    });
+  }, [
+    state.settings.motionIntensity,
+    state.settings.particlesEnabled,
+    state.settings.batterySaverMode
+  ]);
+
+  // Seed already-achieved streak milestones on first mount, then celebrate newly crossed milestones once
+  useEffect(() => {
+    if (!state.character) return;
+    const currentStreak = Math.max(0, state.streak?.currentStreak || 0);
+    const longestStreak = Math.max(currentStreak, state.streak?.longestStreak || 0);
+
+    if (lastTrackedStreakRef.current === null) {
+      lastTrackedStreakRef.current = currentStreak;
+      const alreadyPassed = STREAK_MILESTONES.filter((m) => m <= currentStreak).map(
+        (m) => `streak_milestone_${m}`
+      );
+      seedSeenCinematicEvents(alreadyPassed);
+      return;
+    }
+
+    const prevStreak = lastTrackedStreakRef.current;
+    lastTrackedStreakRef.current = currentStreak;
+
+    const crossed = getCrossedStreakMilestones(prevStreak, currentStreak);
+    if (crossed.length > 0) {
+      const highestMilestone = crossed[crossed.length - 1];
+      const eventId = `streak_milestone_${highestMilestone}`;
+      if (!seenCinematicIdsRef.current.has(eventId) && !hasSeenCinematicEvent(eventId)) {
+        triggerHaptic('streakMilestone');
+        emitVisualEffect({
+          kind: 'screenImpact',
+          intensity: highestMilestone >= 30 ? 'legendary' : 'major',
+          flash: true,
+          shake: true,
+          accentOverride: '#F59E0B'
+        });
+        enqueueCinematic({
+          kind: 'streakMilestone',
+          eventId,
+          milestoneDays: highestMilestone,
+          currentStreak,
+          longestStreak
+        });
+      }
+    }
+  }, [
+    state.character,
+    state.streak?.currentStreak,
+    state.streak?.longestStreak,
+    state.settings.soundEnabled
+  ]);
+
+  // Single-fire cinematic achievement unlock takeover (never triggers twice for the same achievement)
+  useEffect(() => {
+    if (!state.character) return;
+    const revealedSet = new Set(state.revealedAchievementIds || []);
+    const newlyUnlocked = (state.achievements || []).filter(
+      (ach) => ach.unlocked && !revealedSet.has(ach.id)
+    );
+    if (newlyUnlocked.length === 0) return;
+
+    const nextRevealedIds = Array.from(
+      new Set([...revealedSet, ...newlyUnlocked.map((a) => a.id)])
+    );
+    const eventId = `ach_${newlyUnlocked.map((a) => a.id).sort().join('_')}`;
+    const primaryRarity = getAchievementRarity(newlyUnlocked[0]);
+
+    triggerHaptic('achievement');
+    if (primaryRarity === 'Legendary' || primaryRarity === 'Epic') {
+      emitVisualEffect({
+        kind: 'screenImpact',
+        intensity: primaryRarity === 'Legendary' ? 'legendary' : 'major',
+        flash: true,
+        shake: true,
+        accentOverride: primaryRarity === 'Legendary' ? '#F59E0B' : undefined
+      });
+    }
+    enqueueCinematic({
+      kind: 'achievement',
+      eventId,
+      achievements: newlyUnlocked
+    });
+
+    setState((prev) => {
+      const merged = Array.from(new Set([...(prev.revealedAchievementIds || []), ...nextRevealedIds]));
+      const next = { ...prev, revealedAchievementIds: merged };
+      stateRef.current = next;
+      return next;
+    });
+  }, [state.character, state.achievements, state.revealedAchievementIds, state.settings.soundEnabled]);
+
   // Sync Web Audio configuration whenever audio settings change
   useEffect(() => {
     syncSoundSettings(state.settings.soundSettings, state.settings.soundEnabled);
   }, [state.settings.soundSettings, state.settings.soundEnabled]);
 
+  // Single-fire Daily Login cinematic takeover (once per calendar day, never twice)
   useEffect(() => {
-    if (state.character && !isUnlocking) {
-      const hasGreetedSession = sessionStorage.getItem('arise_session_greeted');
-      if (!hasGreetedSession) {
-        sessionStorage.setItem('arise_session_greeted', 'true');
-        setIsFirstDayOrUnlock(false);
-        setShowWelcome(true);
-      }
+    if (!state.character || isUnlocking) return;
+    if (state.settings.pinLock && !isAuthenticated) return;
+    const today = getTodayDateString();
+    const dailyKey = `arise_daily_login_cinematic_${today}`;
+    try {
+      if (localStorage.getItem(dailyKey) === '1') return;
+      localStorage.setItem(dailyKey, '1');
+      sessionStorage.setItem('arise_session_greeted', 'true');
+    } catch {
+      // Fallback to in-memory eventId guard
     }
-  }, [state.character, isUnlocking]);
+    triggerHaptic('dailyLogin');
+    enqueueCinematic({
+      kind: 'dailyLogin',
+      eventId: `daily_login_${today}`,
+      userName: state.character.name,
+      missionDay: calculateMissionDay(state.character.createdAt),
+      streakDays: Math.max(1, state.streak?.currentStreak || 1),
+      isFirstDayOrUnlock: false
+    });
+  }, [state.character, isUnlocking, isAuthenticated, state.settings.pinLock, state.settings.soundEnabled]);
 
   useEffect(() => {
     try {
@@ -563,6 +855,7 @@ export default function App() {
           localStorage.removeItem('arise_last_auth_uid');
           persistActiveTimerSnapshot(null);
           sessionStorage.removeItem('arise_session_greeted');
+          sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
           setState(getInitialState());
           setActiveTab('dashboard');
         }
@@ -582,6 +875,12 @@ export default function App() {
         } catch (goalFetchErr) {
           console.warn('[App] Cloud goals subcollection check:', goalFetchErr);
         }
+        let cloudPersonalTasks: PersonalTask[] = [];
+        try {
+          cloudPersonalTasks = await fetchPersonalTasksFromCloud(user);
+        } catch (taskFetchErr) {
+          console.warn('[App] Cloud personal tasks subcollection check:', taskFetchErr);
+        }
 
         if (cloudData?.gameState?.character) {
           const authoritativeGoals =
@@ -589,8 +888,21 @@ export default function App() {
               ? cloudGoals
               : cloudData.gameState.character.goals;
 
+          const authoritativeDailyPlan =
+            cloudPersonalTasks.length > 0 || cloudData.personalTasksSubcollectionAuthoritative
+              ? normalizeDailyPlanData(
+                  {
+                    tasks: cloudPersonalTasks,
+                    customCategories: cloudData.gameState.dailyPlan?.customCategories || []
+                  },
+                  getTodayDateString(),
+                  user.uid
+                )
+              : normalizeDailyPlanData(cloudData.gameState.dailyPlan, getTodayDateString(), user.uid);
+
           const mergedGameState: AppState = {
             ...cloudData.gameState,
+            dailyPlan: authoritativeDailyPlan,
             character: {
               ...cloudData.gameState.character,
               goals: normalizeUserGoals(authoritativeGoals, user.uid)
@@ -612,9 +924,16 @@ export default function App() {
               handleImportState(reconciledMerged);
               localStorage.setItem('arise_last_cloud_sync', cloudData.lastSyncedAt);
             } else {
-              // Ensure current session is reconciled cleanly against authoritative goals
+              // Ensure current session is reconciled cleanly against authoritative goals and cloud tasks
               const reconciledLocal = reconcileGoalsAndQuests(
-                stateRef.current,
+                {
+                  ...stateRef.current,
+                  dailyPlan:
+                    cloudPersonalTasks.length > 0 &&
+                    (stateRef.current.dailyPlan?.tasks?.length ?? 0) === 0
+                      ? authoritativeDailyPlan
+                      : normalizeDailyPlanData(stateRef.current.dailyPlan, getTodayDateString(), user.uid)
+                },
                 getTodayDateString(),
                 user.uid
               ).newState;
@@ -631,15 +950,21 @@ export default function App() {
           setState(getInitialState());
           setActiveTab('dashboard');
         } else if (stateRef.current.character) {
-          // Signed-in user with local profile but no Firestore doc yet: initialize profile & goals atomically
+          // Signed-in user with local profile but no Firestore doc yet: initialize profile, goals, and tasks atomically
           const reconciledInit = reconcileGoalsAndQuests(
-            stateRef.current,
+            {
+              ...stateRef.current,
+              dailyPlan: normalizeDailyPlanData(stateRef.current.dailyPlan, getTodayDateString(), user.uid)
+            },
             getTodayDateString(),
             user.uid
           ).newState;
           stateRef.current = reconciledInit;
           setState(reconciledInit);
           const savedAt = await commitGoalSyncBatchToCloud(user, reconciledInit);
+          if ((reconciledInit.dailyPlan?.tasks?.length ?? 0) > 0) {
+            await commitPersonalTasksBatchToCloud(user, reconciledInit.dailyPlan!.tasks);
+          }
           localStorage.setItem('arise_last_cloud_sync', savedAt);
         }
       } catch (err) {
@@ -711,11 +1036,12 @@ export default function App() {
 
   useEffect(() => {
     if (!state.character) return;
-    const { updatedTree } = evaluateLegacyTree(state);
+    const { updatedTree, activeDays } = evaluateLegacyTree(state);
     if (
       !state.legacyTree ||
       state.legacyTree.stage !== updatedTree.stage ||
       state.legacyTree.totalLeaves !== updatedTree.totalLeaves ||
+      state.legacyTree.lastEvaluatedActiveDays !== activeDays.length ||
       state.legacyTree.milestones.filter(m => m.unlocked).length !== updatedTree.milestones.filter(m => m.unlocked).length ||
       state.legacyTree.relics.filter(r => r.unlocked).length !== updatedTree.relics.filter(r => r.unlocked).length
     ) {
@@ -732,7 +1058,12 @@ export default function App() {
     state.character?.level,
     state.streak?.currentStreak,
     state.quests,
+    state.dailyPlan?.tasks,
+    state.focusCommand?.sessions?.length,
+    state.xpHistory,
+    state.lifeHistoryArchive,
     state.personalJourney?.memories?.length,
+    state.personalJourney?.reflections?.length,
     state.personalJourney?.customAccomplishments?.length,
     state.personalJourney?.identity?.longTermAmbitions
   ]);
@@ -760,12 +1091,36 @@ export default function App() {
   const checkAndTriggerLevelUp = (prevState: AppState, nextState: AppState) => {
     const celebration = buildLevelUpCelebrationData(prevState, nextState);
     if (celebration) {
-      setLevelUpAlert(celebration);
-      playSound('levelUp', prevState.settings.soundEnabled);
-      if (celebration.isMajorMilestone) {
-        window.setTimeout(() => {
-          playSound('achievement', prevState.settings.soundEnabled);
-        }, 260);
+      const eventId = `level_${celebration.oldLevel}_${celebration.newLevel}`;
+      if (!seenCinematicIdsRef.current.has(eventId) && !hasSeenCinematicEvent(eventId)) {
+        triggerHaptic('levelUp');
+        emitVisualEffect({
+          kind: 'screenImpact',
+          intensity: celebration.isMajorMilestone ? 'legendary' : 'major',
+          flash: true,
+          shake: true
+        });
+        enqueueCinematic({
+          kind: 'levelUp',
+          eventId,
+          data: celebration
+        });
+      }
+
+      if (celebration.rankPromoted && celebration.newRank !== celebration.previousRank) {
+        const rankEventId = `rank_up_${celebration.newRank.replace(/\s+/g, '_')}`;
+        if (!seenCinematicIdsRef.current.has(rankEventId) && !hasSeenCinematicEvent(rankEventId)) {
+          window.setTimeout(() => {
+            triggerHaptic('rankUp');
+          }, 180);
+          enqueueCinematic({
+            kind: 'rankUp',
+            eventId: rankEventId,
+            oldRank: celebration.previousRank,
+            newRank: celebration.newRank,
+            newLevel: celebration.newLevel
+          });
+        }
       }
     }
   };
@@ -962,6 +1317,9 @@ export default function App() {
     const targetQuest = current.quests.find(q => q.id === questId);
     if (!targetQuest || targetQuest.completed) return;
 
+    pendingQuestOriginRef.current = captureElementRect(
+      typeof document !== 'undefined' ? document.getElementById(`quest-item-${questId}`) : null
+    );
     playSound('click', current.settings.soundEnabled);
     setPendingQuestCompletionId(questId);
   };
@@ -969,6 +1327,7 @@ export default function App() {
   const handleCancelQuestCompletion = () => {
     if (questTxInFlightRef.current) return;
     playSound('click', stateRef.current.settings.soundEnabled);
+    pendingQuestOriginRef.current = null;
     setPendingQuestCompletionId(null);
   };
 
@@ -985,17 +1344,60 @@ export default function App() {
       const res = completeQuestTransaction(prevState, questId);
 
       if (!res.success || !res.receipt) {
+        pendingQuestOriginRef.current = null;
         setPendingQuestCompletionId(null);
         return;
       }
 
+      const originRect =
+        pendingQuestOriginRef.current ||
+        captureElementRect(
+          typeof document !== 'undefined' ? document.getElementById(`quest-item-${questId}`) : null
+        );
+      pendingQuestOriginRef.current = null;
+
       stateRef.current = res.newState;
       setState(res.newState);
       persistQuestStateImmediately(res.newState);
+      triggerHaptic('medium');
+      emitVisualEffect({
+        kind: 'questComplete',
+        questId,
+        xpAwarded: res.receipt.xpAwarded,
+        coinsAwarded: res.receipt.coinsAwarded,
+        originRect
+      });
       checkAndTriggerLevelUp(prevState, res.newState);
 
       if (res.allDailyComplete) {
-        playSound('allDailyComplete', prevState.settings.soundEnabled);
+        const today = getTodayDateString();
+        const allDailyKey = `arise_all_daily_cinematic_${today}`;
+        let alreadyCelebratedToday = false;
+        try {
+          alreadyCelebratedToday = localStorage.getItem(allDailyKey) === '1';
+          if (!alreadyCelebratedToday) {
+            localStorage.setItem(allDailyKey, '1');
+          }
+        } catch {
+          // Fallback to in-memory eventId guard
+        }
+        if (!alreadyCelebratedToday) {
+          triggerHaptic('allDaily');
+          emitVisualEffect({
+            kind: 'screenImpact',
+            intensity: 'major',
+            flash: true,
+            shake: true
+          });
+          const completedTodayCount = res.newState.quests.filter((q) => q.completed).length;
+          enqueueCinematic({
+            kind: 'allDaily',
+            eventId: `all_daily_${today}`,
+            completedCount: completedTodayCount,
+            xpEarnedToday: res.newState.xpHistory?.[today] || 0,
+            streakDays: Math.max(1, res.newState.streak?.currentStreak || 1)
+          });
+        }
       }
 
       setPendingQuestCompletionId(null);
@@ -1057,13 +1459,58 @@ export default function App() {
       }
 
       revertedTxIdsRef.current.add(receipt.txId);
-      stateRef.current = undoRes.newState;
-      setState(undoRes.newState);
-      persistQuestStateImmediately(undoRes.newState);
+      const unlockedAfterUndo = new Set(
+        (undoRes.newState.achievements || []).filter((a) => a.unlocked).map((a) => a.id)
+      );
+      const cleanedState: AppState = {
+        ...undoRes.newState,
+        revealedAchievementIds: (undoRes.newState.revealedAchievementIds || []).filter((id) =>
+          unlockedAfterUndo.has(id)
+        ),
+        pinnedAchievementIds: sanitizePinnedAchievementIds(
+          undoRes.newState.pinnedAchievementIds,
+          undoRes.newState.achievements
+        )
+      };
 
-      if (receipt.triggeredLevelUp) {
-        setLevelUpAlert(null);
-      }
+      stateRef.current = cleanedState;
+      setState(cleanedState);
+      persistQuestStateImmediately(cleanedState);
+
+      const todayForUndo = getTodayDateString();
+      const stillAllDailyComplete =
+        cleanedState.quests.length > 0 &&
+        cleanedState.quests.every((q) => q.completed);
+
+      setCinematicQueue((prevQueue) =>
+        prevQueue.flatMap((item) => {
+          if (item.kind === 'achievement') {
+            const remaining = item.achievements.filter((a) => unlockedAfterUndo.has(a.id));
+            if (remaining.length === 0) {
+              seenCinematicIdsRef.current.delete(item.eventId);
+              unmarkCinematicEventSeen(item.eventId);
+              return [];
+            }
+            return [{ ...item, achievements: remaining }];
+          }
+          if ((item.kind === 'levelUp' || item.kind === 'rankUp') && receipt.triggeredLevelUp) {
+            seenCinematicIdsRef.current.delete(item.eventId);
+            unmarkCinematicEventSeen(item.eventId);
+            return [];
+          }
+          if (item.kind === 'allDaily' && item.eventId === `all_daily_${todayForUndo}` && !stillAllDailyComplete) {
+            seenCinematicIdsRef.current.delete(item.eventId);
+            unmarkCinematicEventSeen(item.eventId);
+            try {
+              localStorage.removeItem(`arise_all_daily_cinematic_${todayForUndo}`);
+            } catch {
+              // ignore storage errors
+            }
+            return [];
+          }
+          return [item];
+        })
+      );
 
       playSound('click', currentState.settings.soundEnabled);
       showQuestFeedback(
@@ -1243,7 +1690,8 @@ export default function App() {
     const today = getTodayDateString();
     const res = archiveUserGoal(stateRef.current, goalId, firebaseUser?.uid, today);
     if (!res.success) return { success: false, error: res.error };
-    commitGoalMutation(res.newState);
+    const evaluated = updateAchievements(res.newState, 'Completed a long-term goal milestone').newState;
+    commitGoalMutation(evaluated);
     return { success: true, affectedActiveQuestsCount: res.affectedActiveQuestsCount };
   };
 
@@ -2285,6 +2733,7 @@ export default function App() {
 
   const handleResetProgress = () => {
     sessionStorage.removeItem('arise_session_greeted');
+    sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
     persistActiveTimerSnapshot(null);
     setIsUnlocking(false);
     setShowWelcome(false);
@@ -2321,18 +2770,23 @@ export default function App() {
   const handleUpdateLifeCalendarSettings = (newSettings: Partial<LifeCalendarSettings>) => {
     setState(prev => {
       const current = prev.lifeCalendarSettings || {
-        expectedLifespanYears: 60,
-        birthDate: '2007-04-17',
+        expectedLifespanYears: DEFAULT_LIFESPAN_YEARS,
+        birthDate: prev.character?.birthDate || '',
         themeColor: 'cyan',
         showStats: true,
         showMotivations: true,
         customMilestones: []
       };
+      const nextLifespan =
+        newSettings.expectedLifespanYears !== undefined
+          ? sanitizeLifespanYears(newSettings.expectedLifespanYears, current.expectedLifespanYears || DEFAULT_LIFESPAN_YEARS)
+          : sanitizeLifespanYears(current.expectedLifespanYears, DEFAULT_LIFESPAN_YEARS);
       return {
         ...prev,
         lifeCalendarSettings: {
           ...current,
-          ...newSettings
+          ...newSettings,
+          expectedLifespanYears: nextLifespan
         }
       };
     });
@@ -2351,17 +2805,125 @@ export default function App() {
     playSound('click', state.settings.soundEnabled);
   };
 
+  const handleTogglePinAchievement = (achievementId: string) => {
+    const prev = stateRef.current;
+    const normalized = normalizeAchievementsCatalog(prev.achievements);
+    const target = normalized.find((a) => a.id === achievementId);
+    if (!target || !target.unlocked) return;
+
+    const currentPinned = sanitizePinnedAchievementIds(prev.pinnedAchievementIds, normalized);
+    let nextPinned: string[];
+    if (currentPinned.includes(achievementId)) {
+      nextPinned = currentPinned.filter((id) => id !== achievementId);
+    } else {
+      if (currentPinned.length >= MAX_PINNED_ACHIEVEMENTS) return;
+      nextPinned = [...currentPinned, achievementId];
+    }
+
+    const nextState: AppState = {
+      ...prev,
+      pinnedAchievementIds: nextPinned
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+    persistQuestStateImmediately(nextState);
+  };
+
   const handleUpdatePersonalJourney = (
     updater: (prev: PersonalJourneyData) => PersonalJourneyData
   ) => {
     setState(prev => {
       const current = normalizePersonalJourney(prev.personalJourney, prev);
       const nextJourney = updater(current);
-      return {
+      const updatedState: AppState = {
         ...prev,
         personalJourney: nextJourney
       };
+      return updateAchievements(updatedState, 'Recorded a Journey milestone').newState;
     });
+  };
+
+  const handleUpdateDailyPlan = (
+    updater: (prev: DailyPlanData) => DailyPlanData,
+    options?: { deletedTaskIds?: string[] }
+  ) => {
+    const todayStr = getTodayDateString();
+    const uid = firebaseUser?.uid;
+    const prevSnapshot = stateRef.current;
+    const currentPlan = normalizeDailyPlanData(prevSnapshot.dailyPlan, todayStr, uid);
+    const nextPlan = normalizeDailyPlanData(updater(currentPlan), todayStr, uid);
+
+    const nextState: AppState = {
+      ...prevSnapshot,
+      dailyPlan: nextPlan
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+
+    if (firebaseUser) {
+      commitPersonalTasksBatchToCloud(firebaseUser, nextPlan.tasks, options).catch((err) => {
+        console.warn('[App] Personal tasks cloud sync warning:', err);
+      });
+    }
+  };
+
+  const handleStartFocusForPersonalTask = (task: PersonalTask) => {
+    handleUpdateFocusData((prevFocus) => {
+      const timerLocked = Boolean(
+        prevFocus.activeTimer &&
+          (prevFocus.activeTimer.status === 'running' || prevFocus.activeTimer.status === 'paused')
+      );
+      if (timerLocked) {
+        return {
+          ...prevFocus,
+          selectionClearedNotice:
+            'A focus session is already in progress. Finish or stop it before switching to another task.'
+        };
+      }
+      return {
+        ...prevFocus,
+        selectedTarget: buildFocusTargetFromPersonalTask(task),
+        selectionClearedNotice: null
+      };
+    });
+    navigateToTab('focus');
+  };
+
+  const handleStartFocusForQuest = (quest: Quest) => {
+    const snap = stateRef.current;
+    const parsed = parseQuestDisplay(quest, 0);
+    const connectedGoalTitle = getConnectedGoalLabel(
+      quest,
+      snap.missions || [],
+      snap.character?.goals || [],
+      snap.personalJourney?.identity?.longTermAmbitions || []
+    );
+    handleUpdateFocusData((prevFocus) => {
+      const timerLocked = Boolean(
+        prevFocus.activeTimer &&
+          (prevFocus.activeTimer.status === 'running' || prevFocus.activeTimer.status === 'paused')
+      );
+      if (timerLocked) {
+        return {
+          ...prevFocus,
+          selectionClearedNotice:
+            'A focus session is already in progress. Finish or stop it before switching to another quest.'
+        };
+      }
+      return {
+        ...prevFocus,
+        selectedTarget: {
+          source: 'quest',
+          questId: quest.id,
+          title: parsed.title,
+          category: mapQuestOrGoalCategoryToFocusCategory(quest.category),
+          missionId: quest.missionId,
+          connectedGoalTitle
+        },
+        selectionClearedNotice: null
+      };
+    });
+    navigateToTab('focus');
   };
 
   // 1. Onboarding Screen
@@ -2373,11 +2935,13 @@ export default function App() {
           void handleActivateTheme(newTheme);
         }}
       >
-        <SystemInitialization
-          onInitialize={handleSystemInitialize}
-          soundEnabled={state.settings.soundEnabled}
-          onRestoreState={handleImportState}
-        />
+        <Suspense fallback={<AppSkeleton fullScreen label="Initializing System" />}>
+          <SystemInitialization
+            onInitialize={handleSystemInitialize}
+            soundEnabled={state.settings.soundEnabled}
+            onRestoreState={handleImportState}
+          />
+        </Suspense>
       </ThemeProvider>
     );
   }
@@ -2460,7 +3024,21 @@ export default function App() {
         void handleActivateTheme(newTheme);
       }}
     >
-      <div className={`min-h-dvh bg-[#060608] text-zinc-100 relative flex flex-col md:flex-row select-none theme-${state.settings.themeMode}`}>
+      <div
+        data-arise-shell="true"
+        className={`min-h-dvh bg-[#060608] text-zinc-100 relative flex flex-col md:flex-row select-none theme-${state.settings.themeMode}`}
+      >
+        {effectsReady && (
+          <EffectsErrorBoundary>
+            <Suspense fallback={null}>
+              <CinematicEffectsLayer
+                motionIntensity={state.settings.motionIntensity}
+                particlesEnabled={state.settings.particlesEnabled ?? true}
+                batterySaverMode={Boolean(state.settings.batterySaverMode)}
+              />
+            </Suspense>
+          </EffectsErrorBoundary>
+        )}
         <OfflineIndicator />
 
         {/* 1. Desktop Vertical Command Rail */}
@@ -2503,9 +3081,9 @@ export default function App() {
               </div>
             </div>
             <div className="flex items-center justify-between text-[11px] font-display text-zinc-400 border-t border-[#24242C] pt-2 tabular-nums">
-              <span className="text-white">Level {state.character.level ?? 1}</span>
+              <span data-counter="xp" className="text-white">Level {state.character.level ?? 1}</span>
               <span aria-hidden="true">·</span>
-              <span className="text-zinc-200">{(state.character.coins ?? 0).toLocaleString()} Credits</span>
+              <span data-counter="coins" className="text-zinc-200">{(state.character.coins ?? 0).toLocaleString()} Credits</span>
             </div>
           </button>
 
@@ -2571,8 +3149,8 @@ export default function App() {
           <PWAInstallButton variant="sidebar" soundEnabled={state.settings.soundEnabled} />
         </aside>
 
-        {/* 2. Mobile Compact Top Bar (48px height, <=15% sticky budget with bottom bar) */}
-        <header className="md:hidden sticky top-0 h-12 flex justify-between items-center px-3.5 bg-[#0B0B0E] border-b border-[#24242C] z-30 shrink-0">
+        {/* 2. Mobile Compact Top Bar (48px height + safe-area top inset, <=15% sticky budget with bottom bar) */}
+        <header className="md:hidden sticky top-0 min-h-[calc(3rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] flex justify-between items-center px-3.5 pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] bg-[#0B0B0E] border-b border-[#24242C] z-30 shrink-0">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
@@ -2612,9 +3190,9 @@ export default function App() {
                 )}
               </button>
             )}
-            <span className="text-zinc-300">{(state.character.coins ?? 0).toLocaleString()} CR</span>
+            <span data-counter="coins" className="text-zinc-300">{(state.character.coins ?? 0).toLocaleString()} CR</span>
             <span className="text-zinc-600">/</span>
-            <span className="text-red-400">LVL {state.character.level ?? 1}</span>
+            <span data-counter="xp" className="text-red-400">LVL {state.character.level ?? 1}</span>
           </div>
         </header>
 
@@ -2626,6 +3204,8 @@ export default function App() {
               : 'p-4 pb-[calc(var(--mobile-nav-height,3.5rem)+env(safe-area-inset-bottom,0px)+1.5rem)] md:p-8 md:pb-10'
           }`}
         >
+          <div key={activeTab} className="arise-screen-transition flex-1 flex flex-col">
+          <Suspense fallback={<AppSkeleton label="Loading Command Module" />}>
           {activeTab === 'dashboard' && (
             <Dashboard
               character={state.character}
@@ -2648,6 +3228,12 @@ export default function App() {
               onToggleQuest={handleToggleQuest}
               onUpdateJourney={handleUpdatePersonalJourney}
               onOpenJourneyTab={handleOpenJourneyTab}
+              pinnedAchievements={sanitizePinnedAchievementIds(
+                state.pinnedAchievementIds,
+                normalizeAchievementsCatalog(state.achievements)
+              )
+                .map((id) => normalizeAchievementsCatalog(state.achievements).find((a) => a.id === id))
+                .filter((a): a is Achievement => Boolean(a))}
             />
           )}
 
@@ -2702,6 +3288,11 @@ export default function App() {
               onUpdateJourney={handleUpdatePersonalJourney}
               onDismissQuest={handleDismissGoalQuest}
               onOpenManageGoals={() => navigateToTab('goals')}
+              dailyPlan={state.dailyPlan}
+              onUpdateDailyPlan={handleUpdateDailyPlan}
+              onStartFocusForTask={handleStartFocusForPersonalTask}
+              onStartFocusForQuest={handleStartFocusForQuest}
+              userId={firebaseUser?.uid}
             />
           )}
 
@@ -2709,6 +3300,8 @@ export default function App() {
             <StatsView
               character={state.character}
               soundEnabled={state.settings.soundEnabled}
+              state={state}
+              onNavigate={navigateToTab}
             />
           )}
 
@@ -2745,7 +3338,12 @@ export default function App() {
           {activeTab === 'legacy-tree' && (
             <LegacyTreeView
               state={state}
-              onUpdateState={setState}
+              onUpdateState={(updater) =>
+                setState((prev) => {
+                  const next = typeof updater === 'function' ? updater(prev) : updater;
+                  return updateAchievements(next, 'Unlocked Legacy Tree milestone').newState;
+                })
+              }
               soundEnabled={state.settings.soundEnabled}
               onNavigateTab={(tab) => setActiveTab(tab)}
             />
@@ -2773,6 +3371,7 @@ export default function App() {
               goals={state.character.goals || []}
               ambitions={state.personalJourney?.identity?.longTermAmbitions || []}
               missions={state.missions || []}
+              personalTasks={state.dailyPlan?.tasks || []}
               soundEnabled={state.settings.soundEnabled}
               userId={firebaseUser?.uid}
               onUpdateFocusData={handleUpdateFocusData}
@@ -2785,6 +3384,10 @@ export default function App() {
             <AchievementsView
               achievements={state.achievements}
               soundEnabled={state.settings.soundEnabled}
+              state={state}
+              pinnedAchievementIds={state.pinnedAchievementIds}
+              onTogglePinAchievement={handleTogglePinAchievement}
+              onNavigate={navigateToTab}
             />
           )}
 
@@ -2792,6 +3395,7 @@ export default function App() {
             <LifeCalendar
               state={state}
               onUpdateState={setState}
+              onOpenSettings={() => navigateToTab('settings')}
             />
           )}
 
@@ -2824,12 +3428,14 @@ export default function App() {
               onOpenManageGoals={() => navigateToTab('goals')}
             />
           )}
+          </Suspense>
+          </div>
         </main>
 
-        {/* 4. Mobile Thumb-Zone Bottom Command Dock (56px bar + safe-area inset) */}
+        {/* 4. Mobile Thumb-Zone Bottom Command Dock (56px bar + safe-area insets) */}
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0B0B0E] border-t border-[#24242C] pb-[env(safe-area-inset-bottom,0px)] z-30"
+          className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0B0B0E] border-t border-[#24242C] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] z-30"
         >
           <div className="h-14 grid grid-cols-5">
             {MOBILE_PRIMARY_TABS.map((item) => {
@@ -2837,30 +3443,42 @@ export default function App() {
               const isActive = activeTab === item.id;
               return (
                 <button
+                  type="button"
                   key={item.id}
                   onClick={() => navigateToTab(item.id)}
-                  className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex flex-col items-center justify-start pt-2.5 pb-1 px-0.5 min-h-[44px] min-w-0 cursor-pointer transition-colors relative ${
                     isActive ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
                   }`}
                 >
-                  {isActive && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
-                  <Icon className={`w-4 h-4 mb-0.5 ${isActive ? 'text-red-500' : ''}`} />
-                  <span className="text-[10px] font-display whitespace-nowrap">{item.label}</span>
+                  {isActive && <span className="absolute top-0 left-2 right-2 h-[2px] bg-red-600" />}
+                  <Icon className={`w-4 h-4 mb-0.5 shrink-0 ${isActive ? 'text-red-500' : ''}`} />
+                  <span className="text-[9px] min-[400px]:text-[10px] leading-[1.08] font-display text-center max-w-full">
+                    {item.label}
+                  </span>
                 </button>
               );
             })}
             <button
+              type="button"
               onClick={() => {
                 setMobileMenuOpen(prev => !prev);
                 playSound('click', state.settings.soundEnabled);
               }}
-              className={`flex flex-col items-center justify-center min-h-[44px] cursor-pointer transition-colors relative ${
+              aria-expanded={mobileMenuOpen}
+              className={`flex flex-col items-center justify-start pt-2.5 pb-1 px-0.5 min-h-[44px] min-w-0 cursor-pointer transition-colors relative ${
                 mobileMenuOpen ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
               }`}
             >
-              {mobileMenuOpen && <span className="absolute top-0 left-3 right-3 h-[2px] bg-red-600" />}
-              {mobileMenuOpen ? <X className="w-4 h-4 mb-0.5 text-red-500" /> : <Menu className="w-4 h-4 mb-0.5" />}
-              <span className="text-[10px] font-display whitespace-nowrap">Commands</span>
+              {mobileMenuOpen && <span className="absolute top-0 left-2 right-2 h-[2px] bg-red-600" />}
+              {mobileMenuOpen ? (
+                <X className="w-4 h-4 mb-0.5 shrink-0 text-red-500" />
+              ) : (
+                <Menu className="w-4 h-4 mb-0.5 shrink-0" />
+              )}
+              <span className="text-[9px] min-[400px]:text-[10px] leading-[1.08] font-display text-center max-w-full">
+                Commands
+              </span>
             </button>
           </div>
         </nav>
@@ -2926,127 +3544,22 @@ export default function App() {
           </div>
         )}
 
-        {/* BRUTALIST CRIMSON/WHITE LEVEL UP OVERLAY */}
-        {levelUpAlert && (
-          <div
-            className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 animate-fadeIn"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="level-up-modal-title"
-          >
-            <div
-              className={`relative max-w-md w-full bg-[#121216] border p-7 sm:p-8 rounded-[2px] text-center space-y-5 shadow-[0_24px_48px_rgba(0,0,0,0.95)] animate-scaleUp overflow-hidden ${
-                levelUpAlert.isMajorMilestone ? 'border-[#DC2626]' : 'border-[#383844]'
-              }`}
-            >
-              <div
-                className={`w-full bg-[#DC2626] absolute top-0 left-0 animate-level-slash ${
-                  levelUpAlert.isMajorMilestone ? 'h-[3px]' : 'h-[2px]'
-                }`}
+        {/* UNIFIED FULL-SCREEN CINEMATIC TAKEOVER (Level Up, Rank Up, Streak Milestone, DAY CLEARED, Achievement Unlock, Daily Login) */}
+        {cinematicQueue.length > 0 && (
+          <EffectsErrorBoundary>
+            <Suspense fallback={null}>
+              <CinematicTakeover
+                event={cinematicQueue[0]}
+                motionIntensity={resolveEffectiveMotion(state.settings.motionIntensity)}
+                particlesEnabled={state.settings.particlesEnabled ?? true}
+                batterySaverMode={Boolean(state.settings.batterySaverMode)}
+                soundEnabled={state.settings.soundEnabled}
+                onDismiss={dismissActiveCinematic}
+                onOpenJourney={() => handleOpenJourneyTab('grown')}
+                onOpenCodex={() => navigateToTab('achievements')}
               />
-
-              <div className="flex flex-col items-center gap-1.5">
-                <span className="text-[11px] font-mono tracking-[0.16em] text-[#DC2626] uppercase font-semibold">
-                  {levelUpAlert.milestone
-                    ? `Major Milestone · Level ${levelUpAlert.milestone.level}`
-                    : levelUpAlert.rankPromoted
-                    ? 'Rank Advancement'
-                    : 'Level Progression'}
-                </span>
-                <h1
-                  id="level-up-modal-title"
-                  className="text-xl font-display text-[#FAFAFA] tracking-tight"
-                >
-                  {levelUpAlert.milestone
-                    ? levelUpAlert.milestone.title
-                    : 'Level Up Achieved'}
-                </h1>
-                {levelUpAlert.milestone && (
-                  <span className="text-[11px] font-mono text-[#A1A1AA] uppercase tracking-wider">
-                    {levelUpAlert.milestone.subtitle}
-                  </span>
-                )}
-              </div>
-
-              {/* Previous -> Current Level + XP Threshold */}
-              <div className="py-4 border-y border-[#24242C] space-y-3 tabular-nums">
-                <div className="flex justify-center items-center gap-6">
-                  <div className="text-center">
-                    <span className="text-[10px] text-[#71717A] block font-mono uppercase">Previous</span>
-                    <span className="text-2xl font-display text-[#A1A1AA]">{levelUpAlert.oldLevel}</span>
-                  </div>
-                  <ChevronRight className="w-5 h-5 text-[#DC2626]" />
-                  <div className="text-center">
-                    <span className="text-[10px] text-[#DC2626] block font-mono uppercase font-semibold">
-                      New Level
-                    </span>
-                    <span className="text-4xl font-display text-[#FAFAFA]">{levelUpAlert.newLevel}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-center gap-3 text-[11px] font-mono text-[#A1A1AA]">
-                  <span>{levelUpAlert.xpMilestoneAchieved.toLocaleString()} XP Crossed</span>
-                  <span className="text-[#383844]" aria-hidden="true">·</span>
-                  <span className="text-[#FAFAFA]">{levelUpAlert.newRank}</span>
-                  <span className="text-[#383844]" aria-hidden="true">·</span>
-                  <span>Next: {levelUpAlert.nextLevelXpRequired.toLocaleString()} XP</span>
-                </div>
-              </div>
-
-              <p className="text-xs text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
-                {levelUpAlert.milestone
-                  ? levelUpAlert.milestone.description
-                  : 'Sustained real-world effort carried you past another threshold. Health and energy reserves have been restored.'}
-              </p>
-
-              {/* Unlocked Rewards & Milestones */}
-              {(levelUpAlert.unlockedRewards.length > 0 || levelUpAlert.newlyUnlockedAchievements.length > 0) && (
-                <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3.5 text-left space-y-2">
-                  <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#71717A]">
-                    Unlocked Through Your Effort
-                  </div>
-                  <ul className="space-y-1.5 text-xs text-[#FAFAFA]">
-                    {levelUpAlert.unlockedRewards.map((item, idx) => (
-                      <li key={`rew_${idx}`} className="flex items-start gap-2 leading-snug">
-                        <span className="text-[#DC2626] font-mono shrink-0">—</span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                    {levelUpAlert.newlyUnlockedAchievements.map((ach, idx) => (
-                      <li key={`ach_${idx}`} className="flex items-start gap-2 leading-snug text-[#D4D4D8]">
-                        <span className="text-[#DC2626] font-mono shrink-0">—</span>
-                        <span>Achievement: {ach}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className="text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-                Recorded automatically in My Journey · Progression History
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLevelUpAlert(null);
-                    handleOpenJourneyTab('grown');
-                  }}
-                  className="sm:flex-1 py-3 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors"
-                >
-                  View in My Journey
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLevelUpAlert(null)}
-                  className="sm:flex-1 py-3 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-display text-xs rounded-[2px] cursor-pointer transition-colors"
-                >
-                  Continue
-                </button>
-              </div>
-            </div>
-          </div>
+            </Suspense>
+          </EffectsErrorBoundary>
         )}
 
         {/* CALM WELCOME BACK DIALOG (Never treats a paused streak as loss) */}
@@ -3135,34 +3648,46 @@ export default function App() {
         />
 
         {isUnlocking && (
-          <SystemUnlockTransition
-            startPhase={2}
-            soundEnabled={state.settings.soundEnabled}
-            onComplete={() => {
-              setIsUnlocking(false);
-              setShowWelcome(true);
-            }}
-          />
+          <Suspense fallback={null}>
+            <SystemUnlockTransition
+              startPhase={2}
+              soundEnabled={state.settings.soundEnabled}
+              onComplete={() => {
+                setIsUnlocking(false);
+                setShowWelcome(true);
+              }}
+            />
+          </Suspense>
         )}
 
         {showWelcome && state.character && (
-          <WelcomeOverlay
-            userName={state.character.name}
-            missionDay={calculateMissionDay(state.character.createdAt)}
-            isFirstDayOrUnlock={isFirstDayOrUnlock}
-            onDismiss={() => setShowWelcome(false)}
-          />
+          <Suspense fallback={null}>
+            <WelcomeOverlay
+              userName={state.character.name}
+              missionDay={calculateMissionDay(state.character.createdAt)}
+              isFirstDayOrUnlock={isFirstDayOrUnlock}
+              onDismiss={() => setShowWelcome(false)}
+            />
+          </Suspense>
         )}
 
-        {state.character && (
-          <EditSystemIdentityModal
-            isOpen={isEditIdentityOpen}
-            onClose={() => setIsEditIdentityOpen(false)}
-            character={state.character}
-            onSaveAvatar={handleUpdateAvatar}
-            onUpdateAvatar={handleUpdateAvatar}
-            soundEnabled={state.settings.soundEnabled}
-          />
+        {state.character && isEditIdentityOpen && (
+          <Suspense fallback={null}>
+            <EditSystemIdentityModal
+              isOpen={isEditIdentityOpen}
+              onClose={() => setIsEditIdentityOpen(false)}
+              character={state.character}
+              onSaveAvatar={handleUpdateAvatar}
+              onUpdateAvatar={handleUpdateAvatar}
+              soundEnabled={state.settings.soundEnabled}
+              pinnedAchievements={sanitizePinnedAchievementIds(
+                state.pinnedAchievementIds,
+                normalizeAchievementsCatalog(state.achievements)
+              )
+                .map((id) => normalizeAchievementsCatalog(state.achievements).find((a) => a.id === id))
+                .filter((a): a is Achievement => Boolean(a))}
+            />
+          </Suspense>
         )}
       </div>
     </ThemeProvider>

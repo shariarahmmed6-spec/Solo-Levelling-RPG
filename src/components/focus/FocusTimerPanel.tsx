@@ -41,6 +41,7 @@ interface FocusTimerPanelProps {
   onStartNextFocus: () => void;
   onDismissNotification: () => void;
   onOpenSettings: () => void;
+  selectedTaskFocusedMinutes?: number;
 }
 
 export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
@@ -58,7 +59,8 @@ export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
   onExtendBreak,
   onStartNextFocus,
   onDismissNotification,
-  onOpenSettings
+  onOpenSettings,
+  selectedTaskFocusedMinutes = 0
 }) => {
   const phase = activeTimer?.phase || 'focus';
   const status = activeTimer?.status || 'idle';
@@ -236,6 +238,12 @@ export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
           </div>
           <div className="text-[11px] font-mono text-[#A1A1AA] tabular-nums shrink-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-col sm:items-end sm:gap-0.5 pt-0.5">
             <span>{activeTarget?.category || 'Personal Development'}</span>
+            {activeTarget?.source === 'task' && (activeTarget.estimatedMinutes || selectedTaskFocusedMinutes > 0) && (
+              <span className="text-[#FAFAFA] whitespace-nowrap">
+                {selectedTaskFocusedMinutes > 0 ? `${selectedTaskFocusedMinutes}m focused` : '0m focused'}
+                {activeTarget.estimatedMinutes ? ` / ${activeTarget.estimatedMinutes}m est.` : ''}
+              </span>
+            )}
             {!isBreakPhase && (
               <span className="text-[#71717A] whitespace-nowrap">
                 Est. +{projectedRewards.xp} XP · +{projectedRewards.coins} CR
@@ -246,6 +254,11 @@ export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
         {activeTarget?.source === 'quest' && (
           <p className="mt-1.5 text-[11px] text-[#71717A] leading-snug">
             Focus time logs to your history and goal progress. Daily quests still require your explicit confirmation in Quests.
+          </p>
+        )}
+        {activeTarget?.source === 'task' && (
+          <p className="mt-1.5 text-[11px] text-[#71717A] leading-snug">
+            Focus time logs to your history. Finishing a focus timer never automatically completes your personal task.
           </p>
         )}
       </div>

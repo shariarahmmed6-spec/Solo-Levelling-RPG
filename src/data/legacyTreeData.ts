@@ -8,6 +8,11 @@ import {
   GrowthCategory,
   SeasonMode
 } from '../types';
+import {
+  getSortedActiveDays,
+  getLongestActiveDayStreak
+} from './activeDays';
+import { getLocalDateStringFromMs } from './focusCommandData';
 
 export interface BranchCategoryMeta {
   id: GrowthCategory;
@@ -511,6 +516,269 @@ export function getCurrentSeason(): 'spring' | 'summer' | 'autumn' | 'winter' {
   return 'winter'; // Dec, Jan, Feb
 }
 
+export interface LegacyStageDefinition {
+  id: TreeStage;
+  index: number;
+  label: string;
+  subtitle: string;
+  minActiveDays: number;
+  minLeaves: number;
+  minBranches: number;
+  requiresAllRelics?: boolean;
+}
+
+export const LEGACY_TREE_STAGES: LegacyStageDefinition[] = [
+  {
+    id: 'seed',
+    index: 0,
+    label: 'Seed',
+    subtitle: 'Awaiting your first anchored day',
+    minActiveDays: 0,
+    minLeaves: 0,
+    minBranches: 0
+  },
+  {
+    id: 'sprout',
+    index: 1,
+    label: 'Sprout',
+    subtitle: 'First roots and living leaves taking hold',
+    minActiveDays: 1,
+    minLeaves: 1,
+    minBranches: 0
+  },
+  {
+    id: 'young_tree',
+    index: 2,
+    label: 'Sapling',
+    subtitle: 'Steady cadence forming the primary trunk',
+    minActiveDays: 3,
+    minLeaves: 20,
+    minBranches: 0
+  },
+  {
+    id: 'growing_tree',
+    index: 3,
+    label: 'Young Tree',
+    subtitle: 'Visible canopy emerging from repeated execution',
+    minActiveDays: 7,
+    minLeaves: 60,
+    minBranches: 0
+  },
+  {
+    id: 'ancient_tree',
+    index: 4,
+    label: 'Mature Tree',
+    subtitle: 'Deep roots and multi-pillar branches',
+    minActiveDays: 21,
+    minLeaves: 180,
+    minBranches: 6
+  },
+  {
+    id: 'legendary_tree',
+    index: 5,
+    label: 'Ancient Tree',
+    subtitle: 'Enduring canopy forged across seasons',
+    minActiveDays: 60,
+    minLeaves: 420,
+    minBranches: 14
+  },
+  {
+    id: 'eternal_tree',
+    index: 6,
+    label: 'Eternal Tree',
+    subtitle: 'All core branches mastered and all five relics discovered',
+    minActiveDays: 0,
+    minLeaves: 0,
+    minBranches: 26,
+    requiresAllRelics: true
+  }
+];
+
+export function getStageDefinition(stage: TreeStage): LegacyStageDefinition {
+  return LEGACY_TREE_STAGES.find((s) => s.id === stage) || LEGACY_TREE_STAGES[0];
+}
+
+export function determineTreeStage(params: {
+  activeDays: number;
+  totalLeaves: number;
+  unlockedBranches: number;
+  unlockedRelics: number;
+  totalRelics: number;
+  isEternalAwakened?: boolean;
+}): TreeStage {
+  const activeDays = Math.max(0, Math.floor(params.activeDays || 0));
+  const totalLeaves = Math.max(0, Math.floor(params.totalLeaves || 0));
+  const unlockedBranches = Math.max(0, Math.floor(params.unlockedBranches || 0));
+  const allRelics = params.totalRelics > 0 && params.unlockedRelics >= params.totalRelics;
+
+  if (params.isEternalAwakened || (unlockedBranches >= 26 && allRelics)) {
+    return 'eternal_tree';
+  }
+  if (activeDays >= 60 && totalLeaves >= 420 && unlockedBranches >= 14) {
+    return 'legendary_tree';
+  }
+  if (activeDays >= 21 && totalLeaves >= 180 && unlockedBranches >= 6) {
+    return 'ancient_tree';
+  }
+  if (activeDays >= 7 && totalLeaves >= 60) {
+    return 'growing_tree';
+  }
+  if (activeDays >= 3 && totalLeaves >= 20) {
+    return 'young_tree';
+  }
+  if (activeDays >= 1 || totalLeaves >= 1 || unlockedBranches >= 1) {
+    return 'sprout';
+  }
+  return 'seed';
+}
+
+export interface StageProgressInfo {
+  current: LegacyStageDefinition;
+  next: LegacyStageDefinition | null;
+  progressPercent: number;
+  daysRemaining: number;
+  leavesRemaining: number;
+  branchesRemaining: number;
+  relicsRemaining: number;
+  requirementSummary: string;
+}
+
+export function getStageProgressInfo(
+  treeData: LegacyTreeData,
+  activeDaysCount: number
+): StageProgressInfo {
+  const safeActiveDays = Math.max(0, Math.floor(activeDaysCount || 0));
+  const safeLeaves = Math.max(0, Math.floor(treeData.totalLeaves || 0));
+  const unlockedBranches = (treeData.milestones || []).filter((m) => m.unlocked).length;
+  const unlockedRelics = (treeData.relics || []).filter((r) => r.unlocked).length;
+  const totalRelics = (treeData.relics || []).length || 5;
+
+  const current = getStageDefinition(treeData.stage);
+  const next = LEGACY_TREE_STAGES[current.index + 1] || null;
+
+  if (!next) {
+    return {
+      current,
+      next: null,
+      progressPercent: 100,
+      daysRemaining: 0,
+      leavesRemaining: 0,
+      branchesRemaining: 0,
+      relicsRemaining: 0,
+      requirementSummary: 'Maximum evolution reached · Eternal Canopy active'
+    };
+  }
+
+  const daysRemaining = Math.max(0, next.minActiveDays - safeActiveDays);
+  const leavesRemaining = Math.max(0, next.minLeaves - safeLeaves);
+  const branchesRemaining = Math.max(0, next.minBranches - unlockedBranches);
+  const relicsRemaining = next.requiresAllRelics ? Math.max(0, totalRelics - unlockedRelics) : 0;
+
+  const ratios: number[] = [];
+  if (next.minActiveDays > 0) {
+    ratios.push(Math.min(1, safeActiveDays / next.minActiveDays));
+  }
+  if (next.minLeaves > 0) {
+    ratios.push(Math.min(1, safeLeaves / next.minLeaves));
+  }
+  if (next.minBranches > 0) {
+    ratios.push(Math.min(1, unlockedBranches / next.minBranches));
+  }
+  if (next.requiresAllRelics && totalRelics > 0) {
+    ratios.push(Math.min(1, unlockedRelics / totalRelics));
+  }
+
+  const avgRatio = ratios.length > 0 ? ratios.reduce((a, b) => a + b, 0) / ratios.length : 0;
+  const progressPercent = Math.max(0, Math.min(99, Math.round(avgRatio * 100)));
+
+  const needsParts: string[] = [];
+  if (daysRemaining > 0) {
+    needsParts.push(`${daysRemaining} more active ${daysRemaining === 1 ? 'day' : 'days'}`);
+  }
+  if (leavesRemaining > 0) {
+    needsParts.push(`${leavesRemaining.toLocaleString()} more ${leavesRemaining === 1 ? 'leaf' : 'leaves'}`);
+  }
+  if (branchesRemaining > 0) {
+    needsParts.push(`${branchesRemaining} more ${branchesRemaining === 1 ? 'branch' : 'branches'}`);
+  }
+  if (relicsRemaining > 0) {
+    needsParts.push(`${relicsRemaining} more ${relicsRemaining === 1 ? 'relic' : 'relics'}`);
+  }
+
+  const requirementSummary =
+    needsParts.length > 0
+      ? `Next stage: ${next.label} · needs ${needsParts.join(' · ')}`
+      : `Ready for ${next.label}`;
+
+  return {
+    current,
+    next,
+    progressPercent: needsParts.length === 0 ? 100 : progressPercent,
+    daysRemaining,
+    leavesRemaining,
+    branchesRemaining,
+    relicsRemaining,
+    requirementSummary
+  };
+}
+
+export interface LegacyMasteryBreakdown {
+  percent: number;
+  branchesPoints: number; // 0..60
+  relicsPoints: number; // 0..20
+  rootsPoints: number; // 0..10
+  leavesPoints: number; // 0..10
+  unlockedBranches: number;
+  totalBranches: number;
+  unlockedRelics: number;
+  totalRelics: number;
+  activeDays: number;
+  totalLeaves: number;
+}
+
+/**
+ * Computes Legacy Mastery % strictly from real user records:
+ *  - 60% Branches Grown (unlocked / 28)
+ *  - 20% Hidden Relics Discovered (unlocked / 5)
+ *  - 10% Root Anchors (min(activeDays, 90) / 90)
+ *  - 10% Canopy Density (min(totalLeaves, 500) / 500)
+ */
+export function computeLegacyMastery(
+  treeData: LegacyTreeData,
+  activeDaysCount: number
+): LegacyMasteryBreakdown {
+  const totalBranches = Math.max(1, (treeData.milestones || []).length);
+  const unlockedBranches = (treeData.milestones || []).filter((m) => m.unlocked).length;
+  const totalRelics = Math.max(1, (treeData.relics || []).length);
+  const unlockedRelics = (treeData.relics || []).filter((r) => r.unlocked).length;
+  const activeDays = Math.max(0, Math.floor(activeDaysCount || 0));
+  const totalLeaves = Math.max(0, Math.floor(treeData.totalLeaves || 0));
+
+  const branchesPoints = Math.min(60, (unlockedBranches / totalBranches) * 60);
+  const relicsPoints = Math.min(20, (unlockedRelics / totalRelics) * 20);
+  const rootsPoints = Math.min(10, (Math.min(activeDays, 90) / 90) * 10);
+  const leavesPoints = Math.min(10, (Math.min(totalLeaves, 500) / 500) * 10);
+
+  const rawPercent = branchesPoints + relicsPoints + rootsPoints + leavesPoints;
+  const percent = Number.isFinite(rawPercent)
+    ? Math.max(0, Math.min(100, Math.round(rawPercent)))
+    : 0;
+
+  return {
+    percent,
+    branchesPoints: Math.round(branchesPoints * 10) / 10,
+    relicsPoints: Math.round(relicsPoints * 10) / 10,
+    rootsPoints: Math.round(rootsPoints * 10) / 10,
+    leavesPoints: Math.round(leavesPoints * 10) / 10,
+    unlockedBranches,
+    totalBranches,
+    unlockedRelics,
+    totalRelics,
+    activeDays,
+    totalLeaves
+  };
+}
+
 export const INITIAL_LEGACY_TREE: LegacyTreeData = {
   stage: 'seed',
   totalLeaves: 0,
@@ -520,35 +788,86 @@ export const INITIAL_LEGACY_TREE: LegacyTreeData = {
   relics: INITIAL_LEGACY_RELICS,
   memoryCapsules: [],
   lastDailyMessageDate: undefined,
-  isEternalAwakened: false
+  isEternalAwakened: false,
+  seenMilestoneIds: [],
+  seenLeafCount: 0,
+  lastEvaluatedActiveDays: 0
 };
 
+function mergeCatalogMilestones(existing?: LegacyMilestone[]): LegacyMilestone[] {
+  const byId = new Map<string, LegacyMilestone>();
+  (existing || []).forEach((m) => {
+    if (m && m.id) byId.set(m.id, m);
+  });
+  return INITIAL_LEGACY_MILESTONES.map((base) => {
+    const saved = byId.get(base.id);
+    if (!saved) return { ...base };
+    return {
+      ...base,
+      unlocked: Boolean(saved.unlocked),
+      unlockedAt: saved.unlocked ? saved.unlockedAt || null : null
+    };
+  });
+}
+
+function mergeCatalogRelics(existing?: LegacyRelic[]): LegacyRelic[] {
+  const byId = new Map<string, LegacyRelic>();
+  (existing || []).forEach((r) => {
+    if (r && r.id) byId.set(r.id, r);
+  });
+  return INITIAL_LEGACY_RELICS.map((base) => {
+    const saved = byId.get(base.id);
+    if (!saved) return { ...base };
+    return {
+      ...base,
+      unlocked: Boolean(saved.unlocked),
+      unlockedAt: saved.unlocked ? saved.unlockedAt || null : null
+    };
+  });
+}
+
 // Main evaluation function for the Legacy Tree
-export function evaluateLegacyTree(state: AppState): {
+export function evaluateLegacyTree(
+  state: AppState,
+  options?: { initializeSeen?: boolean }
+): {
   updatedTree: LegacyTreeData;
   newlyGrownBranches: string[];
   newlyUnlockedRelics: LegacyRelic[];
   newCapsules: MemoryCapsule[];
   stageChanged: boolean;
+  activeDays: string[];
 } {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateStringFromMs(Date.now());
+  const hadSavedTree = Boolean(state.legacyTree);
   const currentTree: LegacyTreeData = state.legacyTree
     ? {
         ...state.legacyTree,
-        milestones: state.legacyTree.milestones?.length ? [...state.legacyTree.milestones] : [...INITIAL_LEGACY_MILESTONES],
-        relics: state.legacyTree.relics?.length ? [...state.legacyTree.relics] : [...INITIAL_LEGACY_RELICS],
-        memoryCapsules: state.legacyTree.memoryCapsules ? [...state.legacyTree.memoryCapsules] : []
+        milestones: mergeCatalogMilestones(state.legacyTree.milestones),
+        relics: mergeCatalogRelics(state.legacyTree.relics),
+        memoryCapsules: Array.isArray(state.legacyTree.memoryCapsules)
+          ? [...state.legacyTree.memoryCapsules]
+          : []
       }
-    : { ...INITIAL_LEGACY_TREE };
+    : {
+        ...INITIAL_LEGACY_TREE,
+        milestones: INITIAL_LEGACY_MILESTONES.map((m) => ({ ...m })),
+        relics: INITIAL_LEGACY_RELICS.map((r) => ({ ...r })),
+        memoryCapsules: []
+      };
 
-  // Calculate Metrics from state
-  // 1. Education: Total Study Hours
+  // Single source of truth for active calendar days (excludes undone/empty days)
+  const activeDays = getSortedActiveDays(state);
+  const totalActiveDays = activeDays.length;
+  const derivedLongestStreak = getLongestActiveDayStreak(activeDays);
+
+  // 1. Education: Total Study Hours (+ verified focus sessions in academic/learning tracks)
   let totalStudyHours = 0;
-  state.learningLogs?.forEach(log => {
+  state.learningLogs?.forEach((log) => {
     totalStudyHours += (log.durationMinutes || 0) / 60;
   });
   if (state.lifeHistoryArchive) {
-    Object.values(state.lifeHistoryArchive).forEach(archive => {
+    Object.values(state.lifeHistoryArchive).forEach((archive) => {
       if (archive.studyHours) totalStudyHours += archive.studyHours;
     });
   }
@@ -559,7 +878,7 @@ export function evaluateLegacyTree(state: AppState): {
   let maxPushups = 0;
   let maxPullups = 0;
   let maxSquats = 0;
-  state.fitnessLogs?.forEach(f => {
+  state.fitnessLogs?.forEach((f) => {
     if (f.pushups > maxPushups) maxPushups = f.pushups;
     if (f.pullups > maxPullups) maxPullups = f.pullups;
     if (f.squats > maxSquats) maxSquats = f.squats;
@@ -568,7 +887,7 @@ export function evaluateLegacyTree(state: AppState): {
   // 3. Faith: Prayer & Worship
   const faithLogCount = state.faithLogs?.length || 0;
   let totalQuranPages = 0;
-  state.faithLogs?.forEach(f => {
+  state.faithLogs?.forEach((f) => {
     totalQuranPages += f.quranPages || 0;
   });
   const worshipStreak = state.questPlanner?.worshipStreaks?.['Salah'] || 0;
@@ -577,45 +896,61 @@ export function evaluateLegacyTree(state: AppState): {
   let totalDeepWorkHours = 0;
   let totalRevenue = 0;
   let totalBusinessTasks = 0;
-  state.businessLogs?.forEach(b => {
+  state.businessLogs?.forEach((b) => {
     totalDeepWorkHours += b.deepWorkHours || 0;
     totalRevenue += b.revenue || b.income || 0;
     totalBusinessTasks += b.completedTasksCount || 0;
   });
 
-  // 5. Creativity: Creative Sessions
-  const creativeLogsCount = (state.learningLogs?.filter(l => l.type === 'video' || l.type === 'other')?.length || 0) +
-    (state.questPlanner?.contentSchedule ? 10 : 0);
+  // 5. Creativity: Real creative logs & completed creative tasks (never auto-unlocked from default planner string)
+  const completedCreativePersonalTasks = (state.dailyPlan?.tasks || []).filter(
+    (t) => t.completed && t.category?.toLowerCase().includes('creative')
+  ).length;
+  const creativeLogsCount =
+    (state.learningLogs?.filter((l) => l.type === 'video' || l.type === 'other')?.length || 0) +
+    completedCreativePersonalTasks;
 
   // 6. Health: Activity & Sleep Records
   const healthRecordsCount = (state.fitnessLogs?.length || 0) + (state.faithLogs?.length || 0);
 
-  // 7. Discipline: Streaks & Active Days
+  // 7. Discipline: Real Streaks & Active Days (single source of truth)
   const currentStreak = state.streak?.currentStreak || 0;
-  const longestStreak = state.streak?.longestStreak || 0;
-  const activeDaysSet = new Set<string>();
-  if (state.xpHistory) {
-    Object.keys(state.xpHistory).forEach(d => activeDaysSet.add(d));
-  }
-  if (state.lifeHistoryArchive) {
-    Object.keys(state.lifeHistoryArchive).forEach(d => activeDaysSet.add(d));
-  }
-  const totalActiveDays = activeDaysSet.size;
+  const longestStreak = Math.max(
+    state.streak?.longestStreak || 0,
+    currentStreak,
+    derivedLongestStreak
+  );
 
-  // 8. Boss & Quests
+  // 8. Boss, Completed Quests, Completed Personal Tasks & Verified Focus Sessions
   const hasDefeatedBoss = Boolean(
     state.bossBattle?.completed ||
-    state.missions?.some(m => m.bossBattle?.completed)
+    state.missions?.some((m) => m.bossBattle?.completed)
   );
-  const totalCompletedQuests = state.quests?.filter(q => q.completed).length || 0;
+  const totalCompletedQuests = (state.quests || []).filter(
+    (q) => q.completed && q.status !== 'cancelled'
+  ).length;
+  const completedPersonalTasksCount = (state.dailyPlan?.tasks || []).filter((t) => t.completed).length;
+  const completedFocusSessionsCount = (state.focusCommand?.sessions || []).filter(
+    (s) => s.phase === 'focus' && s.actualFocusedSeconds > 0
+  ).length;
 
   const newlyGrownBranches: string[] = [];
   const newlyUnlockedRelics: LegacyRelic[] = [];
   const newCapsules: MemoryCapsule[] = [];
 
-  // Evaluate each milestone
-  currentTree.milestones.forEach(milestone => {
-    if (milestone.unlocked) return; // already unlocked
+  // Evaluate each milestone (NEVER re-lock an already-unlocked milestone)
+  currentTree.milestones.forEach((milestone) => {
+    if (milestone.unlocked) {
+      // Ensure any relic tied to an already-unlocked milestone stays unlocked too
+      if (milestone.relicRewardId) {
+        const relic = currentTree.relics.find((r) => r.id === milestone.relicRewardId);
+        if (relic && !relic.unlocked) {
+          relic.unlocked = true;
+          relic.unlockedAt = milestone.unlockedAt || todayStr;
+        }
+      }
+      return;
+    }
 
     let isUnlocked = false;
 
@@ -664,10 +999,10 @@ export function evaluateLegacyTree(state: AppState): {
 
       // Career
       case 'car_1':
-        isUnlocked = totalDeepWorkHours >= 5 || state.businessLogs?.length >= 1;
+        isUnlocked = totalDeepWorkHours >= 5 || (state.businessLogs?.length || 0) >= 1;
         break;
       case 'car_2':
-        isUnlocked = totalDeepWorkHours >= 50 || state.businessLogs?.length >= 10;
+        isUnlocked = totalDeepWorkHours >= 50 || (state.businessLogs?.length || 0) >= 10;
         break;
       case 'car_3':
         isUnlocked = totalRevenue >= 500 || totalBusinessTasks >= 10;
@@ -704,12 +1039,12 @@ export function evaluateLegacyTree(state: AppState): {
         isUnlocked = healthRecordsCount >= 100;
         break;
 
-      // Discipline
+      // Discipline (uses single source of truth activeDays + real streaks)
       case 'disc_1':
-        isUnlocked = currentStreak >= 7 || longestStreak >= 7 || totalActiveDays >= 7;
+        isUnlocked = longestStreak >= 7 || totalActiveDays >= 7;
         break;
       case 'disc_2':
-        isUnlocked = currentStreak >= 30 || longestStreak >= 30 || totalActiveDays >= 30;
+        isUnlocked = longestStreak >= 30 || totalActiveDays >= 30;
         break;
       case 'disc_3':
         isUnlocked = longestStreak >= 100 || totalActiveDays >= 60;
@@ -727,7 +1062,7 @@ export function evaluateLegacyTree(state: AppState): {
 
       // Check for relic reward
       if (milestone.relicRewardId) {
-        const relic = currentTree.relics.find(r => r.id === milestone.relicRewardId);
+        const relic = currentTree.relics.find((r) => r.id === milestone.relicRewardId);
         if (relic && !relic.unlocked) {
           relic.unlocked = true;
           relic.unlockedAt = todayStr;
@@ -735,75 +1070,100 @@ export function evaluateLegacyTree(state: AppState): {
         }
       }
 
-      // Automatically create a Memory Capsule for this moment!
-      const capsule: MemoryCapsule = {
-        id: `capsule_${milestone.id}_${Date.now()}`,
-        date: todayStr,
-        milestoneTitle: milestone.title,
-        branchName: meta.branchName,
-        category: milestone.category,
-        level: state.character?.level || 1,
-        rank: state.character?.rank || 'F-Rank',
-        reflection: milestone.reflectionQuote
-      };
-      newCapsules.push(capsule);
-      currentTree.memoryCapsules.unshift(capsule);
+      // Automatically create a Memory Capsule for this moment if not already recorded
+      const alreadyHasCapsule = currentTree.memoryCapsules.some(
+        (c) => c.milestoneTitle === milestone.title && c.category === milestone.category
+      );
+      if (!alreadyHasCapsule) {
+        const capsule: MemoryCapsule = {
+          id: `capsule_${milestone.id}_${Date.now()}`,
+          date: todayStr,
+          milestoneTitle: milestone.title,
+          branchName: meta.branchName,
+          category: milestone.category,
+          level: state.character?.level || 1,
+          rank: state.character?.rank || 'F-Rank',
+          reflection: milestone.reflectionQuote
+        };
+        newCapsules.push(capsule);
+        currentTree.memoryCapsules.unshift(capsule);
+      }
     }
   });
 
-  // Calculate total unlocked milestones
-  const unlockedCount = currentTree.milestones.filter(m => m.unlocked).length;
+  // Calculate total unlocked milestones & relics
+  const unlockedCount = currentTree.milestones.filter((m) => m.unlocked).length;
+  const unlockedRelicsCount = currentTree.relics.filter((r) => r.unlocked).length;
 
-  // Determine stage progression
-  const previousStage = currentTree.stage;
-  let nextStage: TreeStage = 'seed';
-
-  if (unlockedCount === 0) {
-    nextStage = 'seed';
-  } else if (unlockedCount <= 4) {
-    nextStage = 'sprout';
-  } else if (unlockedCount <= 10) {
-    nextStage = 'young_tree';
-  } else if (unlockedCount <= 18) {
-    nextStage = 'growing_tree';
-  } else if (unlockedCount <= 24) {
-    nextStage = 'ancient_tree';
-  } else {
-    nextStage = 'legendary_tree';
-  }
-
-  // Check Eternal Tree requirement
-  const allRelicsUnlocked = currentTree.relics.every(r => r.unlocked);
-  if (unlockedCount >= 26 && allRelicsUnlocked) {
-    nextStage = 'eternal_tree';
-    currentTree.isEternalAwakened = true;
-  }
-
-  const stageChanged = previousStage !== nextStage;
-  currentTree.stage = nextStage;
-
-  // Total Leaves calculation:
+  // Total Leaves calculation (strictly derived from real non-undone records):
   // Completed quests * 5 + unlocked milestones * 25 + active days * 3
-  // + real personal memories (15 each) + completed ambitions (20 each) + personal accomplishments (10 each)
+  // + completed personal tasks * 2 + verified focus sessions * 3
+  // + real personal memories * 15 + completed ambitions * 20 + personal accomplishments * 10
   const personalMemoriesCount = state.personalJourney?.memories?.length || 0;
   const completedAmbitionsCount = (state.personalJourney?.identity?.longTermAmbitions || []).filter(
     (a) => a.status === 'completed'
   ).length;
   const customAccomplishmentsCount = state.personalJourney?.customAccomplishments?.length || 0;
 
-  currentTree.totalLeaves =
-    (totalCompletedQuests * 5) +
-    (unlockedCount * 25) +
-    (totalActiveDays * 3) +
-    (personalMemoriesCount * 15) +
-    (completedAmbitionsCount * 20) +
-    (customAccomplishmentsCount * 10);
+  const computedLeaves = Math.max(
+    0,
+    totalCompletedQuests * 5 +
+      unlockedCount * 25 +
+      totalActiveDays * 3 +
+      completedPersonalTasksCount * 2 +
+      completedFocusSessionsCount * 3 +
+      personalMemoriesCount * 15 +
+      completedAmbitionsCount * 20 +
+      customAccomplishmentsCount * 10
+  );
+  currentTree.totalLeaves = computedLeaves;
+
+  // Determine stage progression from real totals (activeDays, leaves, branches, relics)
+  const previousStage = currentTree.stage;
+  const nextStage = determineTreeStage({
+    activeDays: totalActiveDays,
+    totalLeaves: computedLeaves,
+    unlockedBranches: unlockedCount,
+    unlockedRelics: unlockedRelicsCount,
+    totalRelics: currentTree.relics.length,
+    isEternalAwakened: currentTree.isEternalAwakened
+  });
+
+  if (nextStage === 'eternal_tree') {
+    currentTree.isEternalAwakened = true;
+  }
+
+  const stageChanged = previousStage !== nextStage;
+  currentTree.stage = nextStage;
+  currentTree.lastEvaluatedActiveDays = totalActiveDays;
+
+  // Maintain persisted seen animation markers so existing items never re-animate on reload
+  const unlockedIds = currentTree.milestones.filter((m) => m.unlocked).map((m) => m.id);
+  const hasPersistedSeenMilestones = Array.isArray(state.legacyTree?.seenMilestoneIds);
+  const hasPersistedSeenLeaves = typeof state.legacyTree?.seenLeafCount === 'number';
+
+  if (options?.initializeSeen || (!hadSavedTree && !hasPersistedSeenMilestones)) {
+    currentTree.seenMilestoneIds = hasPersistedSeenMilestones
+      ? Array.from(new Set(state.legacyTree!.seenMilestoneIds!))
+      : [...unlockedIds];
+    currentTree.seenLeafCount = hasPersistedSeenLeaves
+      ? Math.min(state.legacyTree!.seenLeafCount!, computedLeaves)
+      : computedLeaves;
+  } else {
+    currentTree.seenMilestoneIds = hasPersistedSeenMilestones
+      ? state.legacyTree!.seenMilestoneIds!.filter((id) => unlockedIds.includes(id))
+      : [...unlockedIds];
+    currentTree.seenLeafCount = hasPersistedSeenLeaves
+      ? Math.min(state.legacyTree!.seenLeafCount!, computedLeaves)
+      : computedLeaves;
+  }
 
   return {
     updatedTree: currentTree,
     newlyGrownBranches,
     newlyUnlockedRelics,
     newCapsules,
-    stageChanged
+    stageChanged,
+    activeDays
   };
 }

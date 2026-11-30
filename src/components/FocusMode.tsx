@@ -8,6 +8,7 @@ import {
   FocusTask,
   Mission,
   PersonalAmbition,
+  PersonalTask,
   Quest,
   UserGoal
 } from '../types';
@@ -27,6 +28,7 @@ import {
   startScheduledBreak,
   stopFocusSessionEarly
 } from '../data/focusCommandData';
+import { getTaskAccumulatedFocusMinutes } from '../data/dailyPlanData';
 import { playFocusSound, playSound } from '../utils/sound';
 import {
   getEligibleDailyQuests,
@@ -53,6 +55,7 @@ export interface FocusModeProps {
   goals: UserGoal[];
   ambitions: PersonalAmbition[];
   missions: Mission[];
+  personalTasks?: PersonalTask[];
   soundEnabled: boolean;
   userId?: string;
   onUpdateFocusData: (updater: (prev: FocusCommandData) => FocusCommandData) => void;
@@ -69,6 +72,7 @@ export default function FocusMode({
   goals,
   ambitions,
   missions,
+  personalTasks = [],
   soundEnabled,
   userId,
   onUpdateFocusData,
@@ -182,6 +186,16 @@ export default function FocusMode({
     () => computeWeeklyFocusAnalytics(focusData.sessions, focusData.settings, todayKey),
     [focusData.sessions, focusData.settings, todayKey]
   );
+
+  const selectedTaskFocusedMinutes = useMemo(() => {
+    const activeTaskId =
+      activeTimer?.targetSnapshot?.source === 'task'
+        ? activeTimer.targetSnapshot.taskId
+        : focusData.selectedTarget?.source === 'task'
+          ? focusData.selectedTarget.taskId
+          : undefined;
+    return activeTaskId ? getTaskAccumulatedFocusMinutes(activeTaskId, focusData.sessions) : 0;
+  }, [activeTimer?.targetSnapshot, focusData.selectedTarget, focusData.sessions]);
 
   const flashNotice = (msg: string) => setStatusNotice(msg);
 
@@ -525,6 +539,7 @@ export default function FocusMode({
             onStartNextFocus={handleStartNextFocus}
             onDismissNotification={handleDismissNotification}
             onOpenSettings={handleOpenSettings}
+            selectedTaskFocusedMinutes={selectedTaskFocusedMinutes}
           />
         </div>
 
@@ -532,6 +547,9 @@ export default function FocusMode({
         <div className="hidden lg:block lg:col-span-5">
           <FocusTaskWorkspace
             tasks={focusData.tasks}
+            personalTasks={personalTasks}
+            focusSessions={focusData.sessions}
+            todayStr={todayKey}
             selectedTarget={focusData.selectedTarget}
             todayQuests={todayQuests}
             userGoals={goals}
@@ -591,6 +609,9 @@ export default function FocusMode({
         {mobileTab === 'tasks' && (
           <FocusTaskWorkspace
             tasks={focusData.tasks}
+            personalTasks={personalTasks}
+            focusSessions={focusData.sessions}
+            todayStr={todayKey}
             selectedTarget={focusData.selectedTarget}
             todayQuests={todayQuests}
             userGoals={goals}

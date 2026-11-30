@@ -27,7 +27,7 @@
         },
         "gameState": {
           "type": "object",
-          "description": "Serialized full AppState progress document including strictly owner-private personalJourney (identity, memories, reflections, day contexts, dashboard preferences)"
+          "description": "Serialized full AppState progress document including strictly owner-private personalJourney, achievements unlock state & pinnedAchievementIds showcase, revealedAchievementIds, character.lifetimeCoinsEarned, guildParticipationCount, attributeXpLog, and legacyTree (unlocked milestones, relics, memoryCapsules, seenMilestoneIds, seenLeafCount, lastEvaluatedActiveDays)"
         },
         "lastSyncedAt": {
           "type": "string",
@@ -348,6 +348,43 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PersonalTask": {
+      "title": "PersonalTask",
+      "description": "Owner-private personal to-do item for Daily Command Center (Today's Plan), independent of ARISE goals and XP/coin economy",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 800 },
+        "category": { "type": "string", "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "estimatedMinutes": { "type": "number" },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "reminder": { "type": "string", "maxLength": 80 },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "scheduledDate": { "type": "string", "maxLength": 10 },
+        "order": { "type": "number" },
+        "linkedGoalId": { "type": "string", "maxLength": 128 },
+        "linkedGoalTitle": { "type": "string", "maxLength": 160 },
+        "carryOverDismissedDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "category",
+        "priority",
+        "completed",
+        "scheduledDate",
+        "order",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -366,6 +403,10 @@
     "/users/{userId}/goals/{goalId}": {
       "schema": "UserGoal",
       "description": "Owner-private personal goals with full lifecycle status and primary goal designation"
+    },
+    "/users/{userId}/personal_tasks/{taskId}": {
+      "schema": "PersonalTask",
+      "description": "Owner-private personal daily to-do tasks independent of ARISE goals and progression economy"
     },
     "/user_guild_indexes/{userId}": {
       "schema": "UserGuildIndex",

@@ -50,8 +50,10 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
   const [imgError, setImgError] = useState(false);
 
   const rawAvatar = avatar || character?.avatar;
+  const isStaleUploadPath = Boolean(rawAvatar && rawAvatar.startsWith('/upload/'));
   const isImageAvatar = Boolean(
     rawAvatar &&
+      !isStaleUploadPath &&
       (rawAvatar.startsWith('data:image/') ||
         rawAvatar.startsWith('http://') ||
         rawAvatar.startsWith('https://') ||

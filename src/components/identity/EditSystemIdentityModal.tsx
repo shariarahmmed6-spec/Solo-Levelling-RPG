@@ -1,8 +1,9 @@
 import React, { useState, useRef } from 'react';
-import { Character } from '../../types';
+import { Achievement, Character } from '../../types';
 import { ProfileAvatar, DEFAULT_ARISE_AVATAR } from '../ProfileAvatar';
 import { ImageCropModal } from './ImageCropModal';
 import { playSound } from '../../utils/sound';
+import { RARITY_META, getAchievementRarity } from '../../data/achievementsData';
 import {
   Camera,
   Image as ImageIcon,
@@ -12,7 +13,9 @@ import {
   X,
   Shield,
   AlertCircle,
-  UserCheck
+  UserCheck,
+  Pin,
+  Trophy
 } from 'lucide-react';
 
 interface EditSystemIdentityModalProps {
@@ -22,6 +25,7 @@ interface EditSystemIdentityModalProps {
   onUpdateAvatar?: (newAvatar: string) => Promise<void> | void;
   onSaveAvatar?: (newAvatar: string) => Promise<void> | void;
   soundEnabled?: boolean;
+  pinnedAchievements?: Achievement[];
 }
 
 export const EditSystemIdentityModal: React.FC<EditSystemIdentityModalProps> = ({
@@ -30,7 +34,8 @@ export const EditSystemIdentityModal: React.FC<EditSystemIdentityModalProps> = (
   character,
   onUpdateAvatar,
   onSaveAvatar,
-  soundEnabled = true
+  soundEnabled = true,
+  pinnedAchievements = []
 }) => {
   const [selectedRawImage, setSelectedRawImage] = useState<string | null>(null);
   const [isCropOpen, setIsCropOpen] = useState(false);
@@ -200,6 +205,54 @@ export const EditSystemIdentityModal: React.FC<EditSystemIdentityModalProps> = (
                   <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
                   <span>{fileError}</span>
                 </div>
+              )}
+            </div>
+
+            {/* Pinned Achievement Showcase */}
+            <div
+              id="profile-achievement-showcase"
+              className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="inline-flex items-center gap-1.5 text-zinc-300 uppercase tracking-[0.12em]">
+                  <Pin className="w-3 h-3 text-red-500" />
+                  Pinned Showcase
+                </span>
+                <span className="text-zinc-500 tabular-nums">
+                  {Math.min(3, pinnedAchievements.filter((a) => a.unlocked).length)} / 3
+                </span>
+              </div>
+
+              {pinnedAchievements.filter((a) => a.unlocked).length > 0 ? (
+                <div className="space-y-1.5">
+                  {pinnedAchievements
+                    .filter((a) => a.unlocked)
+                    .slice(0, 3)
+                    .map((ach) => {
+                      const rarity = getAchievementRarity(ach);
+                      const style = RARITY_META[rarity];
+                      return (
+                        <div
+                          key={`profile_pin_${ach.id}`}
+                          className={`px-3 py-2 rounded-[2px] bg-[#121216] border flex items-center justify-between gap-2 ${style.cardBorderUnlocked}`}
+                        >
+                          <div className="min-w-0">
+                            <span className="font-display text-xs text-white block truncate">
+                              {ach.name}
+                            </span>
+                            <span className={`text-[10px] font-mono ${style.accentText}`}>
+                              {rarity} · {ach.category}
+                            </span>
+                          </div>
+                          <Trophy className={`w-3.5 h-3.5 shrink-0 ${rarity === 'Legendary' || rarity === 'Epic' ? 'text-red-500' : 'text-zinc-400'}`} />
+                        </div>
+                      );
+                    })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-zinc-500 leading-relaxed">
+                  No achievements pinned yet. Pin up to three unlocked achievements in the Achievements Codex to feature them here.
+                </p>
               )}
             </div>
 

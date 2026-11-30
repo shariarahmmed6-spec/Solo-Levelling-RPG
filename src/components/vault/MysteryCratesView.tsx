@@ -922,6 +922,9 @@ export const MysteryCratesView: React.FC<MysteryCratesViewProps> = ({
                             <img
                               src={SUPPLY_CACHE_IMAGES[tier.crate.id]}
                               alt={tier.crate.name}
+                              onError={() =>
+                                setBrokenImages((prev) => ({ ...prev, [tier.crate.id]: true }))
+                              }
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -1068,6 +1071,9 @@ export const MysteryCratesView: React.FC<MysteryCratesViewProps> = ({
                             <img
                               src={SUPPLY_CACHE_IMAGES[entry.crateId]}
                               alt={entry.crateName}
+                              onError={() =>
+                                setBrokenImages((prev) => ({ ...prev, [entry.crateId]: true }))
+                              }
                               className="w-full h-full object-cover"
                             />
                           ) : (

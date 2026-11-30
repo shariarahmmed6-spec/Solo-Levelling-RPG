@@ -7,6 +7,8 @@ import {
   Quest
 } from '../types';
 import { computeJourneyFocusSummary } from './focusCommandData';
+import { getEligibleDailyQuests } from './goalManagementData';
+import { getSortedActiveDays } from './activeDays';
 
 export const DEFAULT_VISIBLE_CATEGORIES: DashboardProgressCategory[] = [
   'study',
@@ -238,7 +240,7 @@ export function buildAccomplishmentsTimeline(state: AppState): TimelineAccomplis
       title: lvl.milestoneTitle
         ? `Level ${lvl.levelReached} — ${lvl.milestoneTitle}`
         : `Reached Level ${lvl.levelReached} (${lvl.rank})`,
-      detail: `Advanced from Level ${lvl.previousLevel} after crossing ${lvl.xpMilestone.toLocaleString()} XP.${rewardsSummary}${achSummary}`,
+      detail: `Advanced from Level ${lvl.previousLevel ?? Math.max(1, lvl.levelReached - 1)} after crossing ${Number(lvl.xpMilestone ?? 0).toLocaleString()} XP.${rewardsSummary}${achSummary}`,
       category: 'Progression',
       source: 'recorded',
       sourceLabel: lvl.isMajorMilestone ? 'Major Milestone' : 'Level Milestone',
@@ -485,9 +487,12 @@ export function computeGrowthComparisons(state: AppState): GrowthDimensionSummar
     value: Number((b.deepWorkHours || 0).toFixed(1))
   }));
 
-  const xpDates = Object.keys(state.xpHistory || {}).sort();
-  const completedQuestsCount = (state.quests || []).filter((q) => q.completed).length;
-  const activeDaysCount = xpDates.length;
+  const activeDaysSorted = getSortedActiveDays(state);
+  const xpDates = Object.keys(state.xpHistory || {})
+    .filter((d) => Number(state.xpHistory[d]) > 0)
+    .sort();
+  const completedQuestsCount = (state.quests || []).filter((q) => q.completed && q.status !== 'cancelled').length;
+  const activeDaysCount = activeDaysSorted.length;
   const disciplineSeries = xpDates.slice(-8).map((d) => ({
     label: d.slice(5),
     value: state.xpHistory[d] || 0
@@ -646,10 +651,10 @@ export function detectReturnAndDayContext(
   const todayContext = journey.dayContexts[todayStr];
   const todayMode: DayContextMode = todayContext?.mode || 'active';
 
-  const xpDates = Object.keys(state.xpHistory || {})
-    .filter((d) => d < todayStr)
-    .sort();
-  const lastHistoricalDate = xpDates[xpDates.length - 1] || state.streak?.lastActiveDate;
+  const allActiveDays = getSortedActiveDays(state);
+  const historicalActiveDays = allActiveDays.filter((d) => d < todayStr);
+  const lastHistoricalDate =
+    historicalActiveDays[historicalActiveDays.length - 1] || state.streak?.lastActiveDate;
 
   let daysSinceLastActive = 0;
   if (lastHistoricalDate && lastHistoricalDate < todayStr) {
@@ -680,8 +685,8 @@ export function detectReturnAndDayContext(
     todayNote: todayContext?.note,
     needsGentleSupport,
     builtProof: {
-      activeDays: Object.keys(state.xpHistory || {}).length,
-      completedTasks: (state.quests || []).filter((q) => q.completed).length,
+      activeDays: isReturningAfterAbsence ? historicalActiveDays.length : allActiveDays.length,
+      completedTasks: (state.quests || []).filter((q) => q.completed && q.status !== 'cancelled').length,
       unlockedAchievements: (state.achievements || []).filter((a) => a.unlocked).length,
       studyHours: totalStudyHours,
       workouts: (state.fitnessLogs || []).length,
@@ -819,8 +824,11 @@ export function getNextMeaningfulStep(
 ): NextMeaningfulStep {
   const journey = normalizePersonalJourney(state.personalJourney, state);
   const pace = detectReturnAndDayContext(state, todayStr);
-  const todayQuests = (state.quests || []).filter((q) => q.date === todayStr);
-  const pending = todayQuests.filter((q) => !q.completed);
+  const pending = getEligibleDailyQuests(
+    state.quests || [],
+    state.character?.goals || [],
+    todayStr
+  );
   const hasTodayReflection = journey.reflections.some((r) => r.date === todayStr);
 
   if (pace.todayMode === 'rest') {

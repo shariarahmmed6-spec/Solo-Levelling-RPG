@@ -1,0 +1,13 @@
+{
+	"appId": "com.shariar.arise",
+	"appName": "ARISE",
+	"webDir": "dist",
+	"plugins": {
+		"FirebaseAuthentication": {
+			"skipNativeAuth": true,
+			"providers": [
+				"google.com"
+			]
+		}
+	}
+}

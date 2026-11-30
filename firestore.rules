@@ -101,6 +101,37 @@ service cloud.firestore {
         (!('archivedAt' in data) || data.archivedAt == null || (data.archivedAt is string && data.archivedAt.size() <= 40));
     }
 
+    function isValidPersonalTask(data, taskId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'category', 'priority',
+          'completed', 'scheduledDate', 'order', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'title', 'description', 'category', 'priority',
+          'estimatedMinutes', 'deadline', 'reminder', 'completed', 'completedAt',
+          'scheduledDate', 'order', 'linkedGoalId', 'linkedGoalTitle',
+          'carryOverDismissedDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == taskId &&
+        data.userId is string && data.userId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.priority in ['low', 'medium', 'high'] &&
+        data.completed is bool &&
+        data.scheduledDate is string && data.scheduledDate.size() == 10 &&
+        data.order is number && data.order >= 0 && data.order <= 10000 &&
+        data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40 &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 800)) &&
+        (!('estimatedMinutes' in data) || data.estimatedMinutes == null || (data.estimatedMinutes is number && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 720)) &&
+        (!('deadline' in data) || data.deadline == null || (data.deadline is string && data.deadline.size() <= 40)) &&
+        (!('reminder' in data) || data.reminder == null || (data.reminder is string && data.reminder.size() <= 80)) &&
+        (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 40)) &&
+        (!('linkedGoalId' in data) || data.linkedGoalId == null || (data.linkedGoalId is string && data.linkedGoalId.size() <= 128)) &&
+        (!('linkedGoalTitle' in data) || data.linkedGoalTitle == null || (data.linkedGoalTitle is string && data.linkedGoalTitle.size() <= 160)) &&
+        (!('carryOverDismissedDate' in data) || data.carryOverDismissedDate == null || (data.carryOverDismissedDate is string && data.carryOverDismissedDate.size() == 10));
+    }
+
     // User profile and cloud-save document
     match /users/{userId} {
       allow read, write: if isOwner(userId) && isValidId(userId);
@@ -129,6 +160,24 @@ service cloud.firestore {
           request.resource.data.userId == resource.data.userId &&
           request.resource.data.createdAt == resource.data.createdAt;
         allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      // Owner-private Personal Tasks subcollection (Daily Command Center / Today's Plan)
+      match /personal_tasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId) && isValidId(taskId) && isValidPersonalTask(request.resource.data, taskId);
+        allow update: if isOwner(userId) && isValidId(taskId) &&
+          isValidPersonalTask(request.resource.data, taskId) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'description', 'category', 'priority', 'estimatedMinutes',
+            'deadline', 'reminder', 'completed', 'completedAt', 'scheduledDate',
+            'order', 'linkedGoalId', 'linkedGoalTitle', 'carryOverDismissedDate', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(taskId);
       }
     }
 

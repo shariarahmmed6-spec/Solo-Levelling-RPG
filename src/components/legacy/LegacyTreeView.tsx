@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   AppState,
   LegacyTreeData,
@@ -8,15 +8,19 @@ import {
 } from '../../types';
 import {
   BRANCH_CATEGORIES,
+  getCurrentSeason,
   getDailyQuote,
   evaluateLegacyTree,
-  INITIAL_LEGACY_TREE
+  INITIAL_LEGACY_TREE,
+  getStageProgressInfo,
+  computeLegacyMastery
 } from '../../data/legacyTreeData';
+import { getSortedActiveDays, getTreeAgeDays } from '../../data/activeDays';
 import { LegacyTreeCanvas } from './LegacyTreeCanvas';
 import { MemoryCapsulesList } from './MemoryCapsulesList';
 import { LegacyRelicsModal } from './LegacyRelicsModal';
 import { EternalTreeModal } from './EternalTreeModal';
-import { playSound } from '../../utils/sound';
+import { playSound, syncLegacyWindLoop } from '../../utils/sound';
 import {
   Sparkles,
   TreePine,
@@ -28,7 +32,8 @@ import {
   ChevronRight,
   Eye,
   Bookmark,
-  ArrowUpRight
+  ArrowUpRight,
+  Info
 } from 'lucide-react';
 import { MEMORY_CATEGORY_META, normalizePersonalJourney } from '../../data/journeyData';
 
@@ -50,16 +55,36 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
   const [selectedRelic, setSelectedRelic] = useState<LegacyRelic | null>(null);
   const [isRelicsModalOpen, setIsRelicsModalOpen] = useState<boolean>(false);
   const [isEternalModalOpen, setIsEternalModalOpen] = useState<boolean>(false);
-  const [animatingCategory, setAnimatingCategory] = useState<string | null>(null);
+  const [surgeNonce, setSurgeNonce] = useState<number>(0);
+  const [isSurging, setIsSurging] = useState<boolean>(false);
+  const [showMasteryInfo, setShowMasteryInfo] = useState<boolean>(false);
   const [growthAlert, setGrowthAlert] = useState<{ title: string; branch: string } | null>(null);
+  const surgeTimerRef = useRef<number | null>(null);
 
+  // Single source of truth for active calendar days (excludes undone quests & empty rollovers)
+  const activeCalendarDays = useMemo(() => getSortedActiveDays(state), [state]);
+
+  // Tree Age = elapsed calendar days since account/onboarding start (never mixed with active days)
+  const treeAgeDays = useMemo(() => getTreeAgeDays(state), [state]);
+
+  // Synchronize Legacy Tree on mount when uninitialized or stale
   useEffect(() => {
     const evaluation = evaluateLegacyTree(state);
+    const prevTree = state.legacyTree;
+    const prevUnlocked = prevTree ? prevTree.milestones.filter((m) => m.unlocked).length : -1;
+    const nextUnlocked = evaluation.updatedTree.milestones.filter((m) => m.unlocked).length;
+    const prevRelics = prevTree ? prevTree.relics.filter((r) => r.unlocked).length : -1;
+    const nextRelics = evaluation.updatedTree.relics.filter((r) => r.unlocked).length;
+
     if (
+      !prevTree ||
       evaluation.newlyGrownBranches.length > 0 ||
       evaluation.newlyUnlockedRelics.length > 0 ||
       evaluation.stageChanged ||
-      !state.legacyTree
+      prevTree.totalLeaves !== evaluation.updatedTree.totalLeaves ||
+      prevUnlocked !== nextUnlocked ||
+      prevRelics !== nextRelics ||
+      prevTree.lastEvaluatedActiveDays !== evaluation.activeDays.length
     ) {
       if (evaluation.newlyGrownBranches.length > 0) {
         playSound('systemUnlock', soundEnabled);
@@ -68,7 +93,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
           branch: evaluation.newlyGrownBranches[0]
         });
       }
-      onUpdateState(prev => ({
+      onUpdateState((prev) => ({
         ...prev,
         legacyTree: evaluation.updatedTree
       }));
@@ -77,36 +102,146 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
 
   const treeData: LegacyTreeData = state.legacyTree || INITIAL_LEGACY_TREE;
 
-  const activeCalendarDays = useMemo(() => {
-    const daysSet = new Set<string>();
-    if (state.xpHistory) {
-      Object.keys(state.xpHistory).forEach(d => daysSet.add(d));
-    }
-    if (state.lifeHistoryArchive) {
-      Object.keys(state.lifeHistoryArchive).forEach(d => daysSet.add(d));
-    }
-    state.fitnessLogs?.forEach(f => daysSet.add(f.date));
-    state.faithLogs?.forEach(f => daysSet.add(f.date));
-    state.learningLogs?.forEach(l => daysSet.add(l.date));
-    state.businessLogs?.forEach(b => daysSet.add(b.date));
+  const activeSeason = useMemo(() => {
+    if (!treeData.seasonalEnabled) return 'summer' as const;
+    if (treeData.seasonMode === 'auto') return getCurrentSeason();
+    return treeData.seasonMode;
+  }, [treeData.seasonalEnabled, treeData.seasonMode]);
 
-    if (daysSet.size === 0) {
-      daysSet.add(new Date().toISOString().split('T')[0]);
+  const treeAnimationsEnabled = state.settings.treeAnimationsEnabled ?? true;
+  const treeWindSoundEnabled = Boolean(state.settings.treeWindSoundEnabled ?? false);
+
+  // Sync optional synthesized ambient wind strictly while Legacy Tree is active; always stop on unmount
+  useEffect(() => {
+    syncLegacyWindLoop(treeWindSoundEnabled && soundEnabled, activeSeason, false);
+    return () => {
+      syncLegacyWindLoop(false, activeSeason, false);
+    };
+  }, [treeWindSoundEnabled, soundEnabled, activeSeason]);
+
+  // Local fallback store for seen growth markers so reloads NEVER replay a one-time growth animation
+  const localSeenGrowth = useMemo(() => {
+    try {
+      if (typeof localStorage === 'undefined') {
+        return { milestoneIds: [] as string[], leafCount: -1 };
+      }
+      const raw = localStorage.getItem('arise_legacy_seen_growth_v1');
+      if (!raw) return { milestoneIds: [] as string[], leafCount: -1 };
+      const parsed = JSON.parse(raw);
+      return {
+        milestoneIds: Array.isArray(parsed?.milestoneIds)
+          ? parsed.milestoneIds.filter((x: unknown): x is string => typeof x === 'string')
+          : [],
+        leafCount: typeof parsed?.leafCount === 'number' ? parsed.leafCount : -1
+      };
+    } catch {
+      return { milestoneIds: [] as string[], leafCount: -1 };
     }
-    return Array.from(daysSet).sort();
-  }, [state.xpHistory, state.lifeHistoryArchive, state.fitnessLogs, state.faithLogs, state.learningLogs, state.businessLogs]);
+  }, [treeData.seenMilestoneIds, treeData.seenLeafCount]);
+
+  // Detect any newly earned branches or leaves that have not played their one-time grow-in animation yet
+  const unlockedMilestoneIds = useMemo(
+    () => treeData.milestones.filter((m) => m.unlocked).map((m) => m.id),
+    [treeData.milestones]
+  );
+
+  const unseenMilestoneIds = useMemo(() => {
+    if (!Array.isArray(treeData.seenMilestoneIds)) return [];
+    const seen = new Set([...treeData.seenMilestoneIds, ...localSeenGrowth.milestoneIds]);
+    return unlockedMilestoneIds.filter((id) => !seen.has(id));
+  }, [treeData.seenMilestoneIds, localSeenGrowth.milestoneIds, unlockedMilestoneIds]);
+
+  const previousSeenLeafCount = useMemo(() => {
+    if (typeof treeData.seenLeafCount !== 'number') return treeData.totalLeaves;
+    const effective = Math.max(treeData.seenLeafCount, localSeenGrowth.leafCount);
+    return Math.min(effective, treeData.totalLeaves);
+  }, [treeData.seenLeafCount, localSeenGrowth.leafCount, treeData.totalLeaves]);
+
+  const hasUnseenGrowth = unseenMilestoneIds.length > 0 || treeData.totalLeaves > previousSeenLeafCount;
+
+  // After a new leaf or branch animates in once (~1.25s), persist seen markers so reload NEVER repeats it
+  useEffect(() => {
+    if (!hasUnseenGrowth) return;
+    const timer = window.setTimeout(() => {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const mergedIds = Array.from(
+            new Set([
+              ...(treeData.seenMilestoneIds || []),
+              ...localSeenGrowth.milestoneIds,
+              ...unlockedMilestoneIds
+            ])
+          );
+          localStorage.setItem(
+            'arise_legacy_seen_growth_v1',
+            JSON.stringify({
+              milestoneIds: mergedIds,
+              leafCount: Math.max(treeData.totalLeaves, localSeenGrowth.leafCount)
+            })
+          );
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
+      onUpdateState((prev) => {
+        if (!prev.legacyTree) return prev;
+        const currentUnlockedIds = prev.legacyTree.milestones
+          .filter((m) => m.unlocked)
+          .map((m) => m.id);
+        const alreadySyncedMilestones =
+          Array.isArray(prev.legacyTree.seenMilestoneIds) &&
+          currentUnlockedIds.every((id) => prev.legacyTree!.seenMilestoneIds!.includes(id));
+        const alreadySyncedLeaves =
+          typeof prev.legacyTree.seenLeafCount === 'number' &&
+          prev.legacyTree.seenLeafCount >= prev.legacyTree.totalLeaves;
+
+        if (alreadySyncedMilestones && alreadySyncedLeaves) return prev;
+
+        return {
+          ...prev,
+          legacyTree: {
+            ...prev.legacyTree,
+            seenMilestoneIds: Array.from(
+              new Set([...(prev.legacyTree.seenMilestoneIds || []), ...currentUnlockedIds])
+            ),
+            seenLeafCount: prev.legacyTree.totalLeaves
+          }
+        };
+      });
+    }, 1250);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    hasUnseenGrowth,
+    onUpdateState,
+    treeData.seenMilestoneIds,
+    treeData.totalLeaves,
+    localSeenGrowth.milestoneIds,
+    localSeenGrowth.leafCount,
+    unlockedMilestoneIds
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (surgeTimerRef.current !== null) {
+        window.clearTimeout(surgeTimerRef.current);
+      }
+    };
+  }, []);
 
   const totalMilestones = treeData.milestones.length;
-  const unlockedMilestones = treeData.milestones.filter(m => m.unlocked).length;
-  const unlockedRelics = treeData.relics.filter(r => r.unlocked).length;
-  const completionPercentage = Math.round((unlockedMilestones / totalMilestones) * 100);
+  const unlockedMilestones = unlockedMilestoneIds.length;
+  const unlockedRelics = treeData.relics.filter((r) => r.unlocked).length;
 
-  const daysSinceAwakening = useMemo(() => {
-    const createdDate = state.character?.createdAt || activeCalendarDays[0] || '2026-01-01';
-    const start = new Date(createdDate).getTime();
-    const now = Date.now();
-    return Math.max(1, Math.floor((now - start) / (1000 * 60 * 60 * 24)));
-  }, [state.character?.createdAt, activeCalendarDays]);
+  const stageProgress = useMemo(
+    () => getStageProgressInfo(treeData, activeCalendarDays.length),
+    [treeData, activeCalendarDays.length]
+  );
+
+  const mastery = useMemo(
+    () => computeLegacyMastery(treeData, activeCalendarDays.length),
+    [treeData, activeCalendarDays.length]
+  );
 
   const journey = useMemo(
     () => normalizePersonalJourney(state.personalJourney, state),
@@ -127,13 +262,59 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
 
   const filteredMilestones = useMemo(() => {
     if (selectedCategory === 'all') return treeData.milestones;
-    return treeData.milestones.filter(m => m.category === selectedCategory);
+    return treeData.milestones.filter((m) => m.category === selectedCategory);
   }, [treeData.milestones, selectedCategory]);
+
+  // Identity-linked caption directly beneath the tree
+  const treeIdentityCaption = useMemo(() => {
+    const days = activeCalendarDays.length;
+    const leaves = treeData.totalLeaves;
+    if (days === 0 && leaves === 0) {
+      return `Day ${treeAgeDays} — your seed is planted. Complete a quest, personal task, or focus session to anchor your first root.`;
+    }
+    const dayText = `${days} ${days === 1 ? 'day' : 'days'} anchored`;
+    if (leaves > 0) {
+      return `${dayText} · ${leaves.toLocaleString()} ${leaves === 1 ? 'leaf' : 'leaves'} earned. Every leaf is something you actually did.`;
+    }
+    return `${dayText}. Every root marks a real day you showed up.`;
+  }, [activeCalendarDays.length, treeData.totalLeaves, treeAgeDays]);
 
   const handleTriggerGrowth = () => {
     playSound('systemUnlock', soundEnabled);
-    setAnimatingCategory('education');
-    setTimeout(() => setAnimatingCategory(null), 3000);
+    if (surgeTimerRef.current !== null) {
+      window.clearTimeout(surgeTimerRef.current);
+    }
+    setSurgeNonce((n) => n + 1);
+    setIsSurging(true);
+    surgeTimerRef.current = window.setTimeout(() => {
+      setIsSurging(false);
+      surgeTimerRef.current = null;
+    }, 2800);
+  };
+
+  const handleToggleTreeAnimations = () => {
+    const next = !treeAnimationsEnabled;
+    playSound('click', soundEnabled);
+    onUpdateState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        treeAnimationsEnabled: next
+      }
+    }));
+  };
+
+  const handleToggleWindSound = () => {
+    const next = !treeWindSoundEnabled;
+    playSound('click', soundEnabled);
+    syncLegacyWindLoop(next && soundEnabled, activeSeason, true);
+    onUpdateState((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        treeWindSoundEnabled: next
+      }
+    }));
   };
 
   const handleClaimEternal = () => {
@@ -145,7 +326,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
     }
 
     playSound('achievement', soundEnabled);
-    onUpdateState(prev => ({
+    onUpdateState((prev) => ({
       ...prev,
       character: prev.character
         ? {
@@ -173,7 +354,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
 
   const handleSeasonToggle = (mode: SeasonMode) => {
     playSound('click', soundEnabled);
-    onUpdateState(prev => ({
+    onUpdateState((prev) => ({
       ...prev,
       legacyTree: prev.legacyTree
         ? {
@@ -181,15 +362,19 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
             seasonMode: mode,
             seasonalEnabled: true
           }
-        : undefined
+        : {
+            ...INITIAL_LEGACY_TREE,
+            seasonMode: mode,
+            seasonalEnabled: true
+          }
     }));
   };
 
   const handleSaveCapsuleNote = (capsuleId: string, note: string) => {
     playSound('click', soundEnabled);
-    onUpdateState(prev => {
+    onUpdateState((prev) => {
       if (!prev.legacyTree) return prev;
-      const updated = prev.legacyTree.memoryCapsules.map(c =>
+      const updated = prev.legacyTree.memoryCapsules.map((c) =>
         c.id === capsuleId ? { ...c, userNote: note } : c
       );
       return {
@@ -276,7 +461,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
               The Legacy Tree
             </h1>
             <span className="text-[11px] font-mono text-[#DC2626] uppercase font-bold tracking-wider">
-              Stage · {treeData.stage.replace('_', ' ')}
+              Stage · {stageProgress.current.label}
             </span>
           </div>
           <p className="text-xs text-[#A1A1AA] mt-1 max-w-xl leading-relaxed">
@@ -285,14 +470,14 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
         </div>
 
         {/* Season Segmented Selector */}
-        <div className="flex items-center gap-1 bg-[#0B0B0E] p-1 rounded-[2px] border border-[#24242C] text-[10px] font-mono self-start lg:self-auto">
-          <span className="text-[#71717A] px-2 uppercase">Season</span>
+        <div className="flex items-center gap-1 bg-[#0B0B0E] p-1 rounded-[2px] border border-[#24242C] text-[10px] font-mono self-start lg:self-auto overflow-x-auto max-w-full">
+          <span className="text-[#71717A] px-2 uppercase shrink-0">Season</span>
           {(['auto', 'spring', 'summer', 'autumn', 'winter'] as SeasonMode[]).map((mode) => (
             <button
               type="button"
               key={mode}
               onClick={() => handleSeasonToggle(mode)}
-              className={`px-2.5 py-1.5 rounded-[2px] uppercase tracking-wider transition-colors cursor-pointer ${
+              className={`px-2.5 py-1.5 rounded-[2px] uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 treeData.seasonMode === mode
                   ? 'bg-[#DC2626] text-white font-bold'
                   : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
@@ -309,14 +494,14 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
         <div className="p-3 bg-[#121216] rounded-[2px] border border-[#24242C] space-y-1">
           <div className="text-[10px] font-mono text-[#71717A] uppercase">Tree Age</div>
           <div className="text-base font-bold text-[#FAFAFA] font-mono tabular-nums">
-            {daysSinceAwakening} <span className="text-[10px] font-normal text-[#71717A]">Days</span>
+            {treeAgeDays} <span className="text-[10px] font-normal text-[#71717A]">{treeAgeDays === 1 ? 'Day' : 'Days'}</span>
           </div>
         </div>
 
         <div className="p-3 bg-[#121216] rounded-[2px] border border-[#24242C] space-y-1">
           <div className="text-[10px] font-mono text-[#71717A] uppercase">Awakened Days</div>
           <div className="text-base font-bold text-[#FAFAFA] font-mono tabular-nums">
-            {activeCalendarDays.length} <span className="text-[10px] font-normal text-[#71717A]">Logged</span>
+            {activeCalendarDays.length} <span className="text-[10px] font-normal text-[#71717A]">Active</span>
           </div>
         </div>
 
@@ -337,7 +522,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
         <div className="p-3 bg-[#121216] rounded-[2px] border border-[#24242C] space-y-1">
           <div className="text-[10px] font-mono text-[#71717A] uppercase">Root Network</div>
           <div className="text-base font-bold text-[#FAFAFA] font-mono tabular-nums">
-            {activeCalendarDays.length} <span className="text-[10px] font-normal text-[#71717A]">Nodes</span>
+            {activeCalendarDays.length} <span className="text-[10px] font-normal text-[#71717A]">{activeCalendarDays.length === 1 ? 'Node' : 'Nodes'}</span>
           </div>
         </div>
 
@@ -355,27 +540,122 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
           </div>
         </button>
 
-        <div className="p-3 bg-[#121216] rounded-[2px] border border-[#24242C] space-y-1 col-span-2 sm:col-span-2 lg:col-span-1">
-          <div className="text-[10px] font-mono text-[#71717A] uppercase">Legacy Mastery</div>
-          <div className="text-base font-bold text-[#DC2626] font-mono tabular-nums">
-            {completionPercentage}%
+        {/* Legacy Mastery with documented formula tooltip */}
+        <div
+          className="relative p-3 bg-[#121216] rounded-[2px] border border-[#24242C] space-y-1 col-span-2 sm:col-span-2 lg:col-span-1"
+          onMouseEnter={() => setShowMasteryInfo(true)}
+          onMouseLeave={() => setShowMasteryInfo(false)}
+        >
+          <div className="text-[10px] font-mono text-[#71717A] uppercase flex items-center justify-between gap-1">
+            <span>Legacy Mastery</span>
+            <button
+              type="button"
+              onClick={() => setShowMasteryInfo((prev) => !prev)}
+              aria-label="How Legacy Mastery percentage is calculated"
+              aria-expanded={showMasteryInfo}
+              className="text-[#71717A] hover:text-[#FAFAFA] cursor-pointer transition-colors"
+            >
+              <Info className="w-3 h-3" />
+            </button>
           </div>
+          <div className="text-base font-bold text-[#DC2626] font-mono tabular-nums">
+            {mastery.percent}%
+          </div>
+
+          {showMasteryInfo && (
+            <div
+              role="tooltip"
+              className="absolute right-0 top-full mt-1.5 w-64 sm:w-72 p-3 rounded-[2px] bg-[#0B0B0E] border border-[#383844] z-40 text-[11px] font-mono space-y-1.5 shadow-lg"
+            >
+              <div className="text-[#FAFAFA] font-bold uppercase text-[10px] tracking-wider">
+                Legacy Mastery Formula
+              </div>
+              <div className="text-[#A1A1AA] space-y-1 tabular-nums text-[10px]">
+                <div className="flex justify-between">
+                  <span>Branches (60%):</span>
+                  <span className="text-[#FAFAFA]">{mastery.unlockedBranches}/{mastery.totalBranches} ({mastery.branchesPoints}%)</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Hidden Relics (20%):</span>
+                  <span className="text-[#FAFAFA]">{mastery.unlockedRelics}/{mastery.totalRelics} ({mastery.relicsPoints}%)</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Root Days (10% · 90d cap):</span>
+                  <span className="text-[#FAFAFA]">{mastery.activeDays}d ({mastery.rootsPoints}%)</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Canopy Leaves (10% · 500 cap):</span>
+                  <span className="text-[#FAFAFA]">{mastery.totalLeaves} ({mastery.leavesPoints}%)</span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Interactive Tree Canvas */}
-      <LegacyTreeCanvas
-        treeData={treeData}
-        activeCalendarDays={activeCalendarDays}
-        selectedRelic={selectedRelic}
-        onSelectRelic={(relic) => {
-          setSelectedRelic(relic);
-          setIsRelicsModalOpen(true);
-        }}
-        soundEnabled={soundEnabled}
-        onTriggerGrowthAnimation={handleTriggerGrowth}
-        animatingBranchCategory={animatingCategory}
-      />
+      {/* Stage Evolution Progress Bar */}
+      <div className="p-3.5 rounded-[2px] bg-[#121216] border border-[#24242C] space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+          <div className="flex items-center gap-2">
+            <span className="text-[#FAFAFA] font-bold uppercase tracking-wider">
+              {stageProgress.current.label}
+            </span>
+            <span className="text-[#383844]" aria-hidden="true">·</span>
+            <span className="text-[#A1A1AA]">{stageProgress.requirementSummary}</span>
+          </div>
+          <span className="text-[#DC2626] font-bold">
+            {stageProgress.progressPercent}%
+          </span>
+        </div>
+        <div
+          role="progressbar"
+          aria-label="Legacy Tree stage progression"
+          aria-valuenow={stageProgress.progressPercent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="w-full h-1.5 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden"
+        >
+          <div
+            className="h-full bg-[#DC2626] transition-all duration-300"
+            style={{ width: `${stageProgress.progressPercent}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Interactive Tree Canvas + Identity Caption */}
+      <div className="space-y-2.5">
+        <LegacyTreeCanvas
+          treeData={treeData}
+          activeCalendarDays={activeCalendarDays}
+          selectedRelic={selectedRelic}
+          onSelectRelic={(relic) => {
+            setSelectedRelic(relic);
+            setIsRelicsModalOpen(true);
+          }}
+          soundEnabled={soundEnabled}
+          onTriggerGrowthAnimation={handleTriggerGrowth}
+          surgeNonce={surgeNonce}
+          isSurging={isSurging}
+          newMilestoneIds={unseenMilestoneIds}
+          previousSeenLeafCount={previousSeenLeafCount}
+          motionIntensity={state.settings.motionIntensity}
+          particlesEnabled={state.settings.particlesEnabled ?? true}
+          batterySaverMode={Boolean(state.settings.batterySaverMode)}
+          treeAnimationsEnabled={treeAnimationsEnabled}
+          treeWindSoundEnabled={treeWindSoundEnabled}
+          onToggleTreeAnimations={handleToggleTreeAnimations}
+          onToggleWindSound={handleToggleWindSound}
+        />
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-1 text-xs">
+          <p className="text-[#A1A1AA] font-mono tabular-nums">
+            {treeIdentityCaption}
+          </p>
+          <span className="text-[10px] font-mono text-[#71717A]">
+            Hover or click any branch, bud, root node, or relic slot to inspect.
+          </span>
+        </div>
+      </div>
 
       {/* Sub-Navigation Underline Tabs */}
       <div className="flex items-center border-b border-[#24242C] overflow-x-auto gap-1">
@@ -389,7 +669,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
           }`}
         >
           <TreePine className="w-4 h-4 text-[#DC2626]" />
-          <span>Milestones & Branches</span>
+          <span>Milestones &amp; Branches</span>
         </button>
 
         <button
@@ -402,7 +682,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
           }`}
         >
           <Gem className="w-4 h-4 text-[#DC2626]" />
-          <span className="tabular-nums">Hidden Relics ({unlockedRelics}/5)</span>
+          <span className="tabular-nums">Hidden Relics ({unlockedRelics}/{treeData.relics.length})</span>
         </button>
 
         <button
@@ -470,7 +750,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {filteredMilestones.map(milestone => {
+            {filteredMilestones.map((milestone) => {
               const meta = BRANCH_CATEGORIES[milestone.category];
               return (
                 <div
@@ -541,7 +821,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
                 Artifacts of the Legacy Tree
               </h3>
               <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Five relics anchored to branch pinnacles upon verified mastery milestones.
+                Five relics anchored across the subterranean roots and branch pinnacles upon verified mastery milestones.
               </p>
             </div>
             <button
@@ -554,7 +834,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {treeData.relics.map(relic => (
+            {treeData.relics.map((relic) => (
               <button
                 type="button"
                 key={relic.id}
@@ -581,7 +861,7 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
                   )}
                 </div>
                 <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                  &ldquo;{relic.unlocked ? relic.lore : 'Anchored within the upper canopy for operators who reach tier-4 mastery.'}&rdquo;
+                  &ldquo;{relic.unlocked ? relic.lore : 'Anchored within the roots and upper canopy for operators who reach tier-4 mastery.'}&rdquo;
                 </p>
                 <div className="text-[11px] font-mono text-[#71717A] flex items-center justify-between border-t border-[#24242C] pt-2">
                   <span>Target: {relic.branchTarget}</span>
@@ -596,7 +876,6 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
       {/* Memory Capsules & Personal Journey History Tab */}
       {activeSubTab === 'capsules' && (
         <div className="space-y-6">
-          {/* Real Personal Memories & Completed Ambitions Anchored to Legacy Tree */}
           <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#24242C] pb-3">
               <div>
@@ -691,18 +970,20 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
               </h3>
             </div>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Visible branches mark discrete milestones. Subterranean roots record raw daily continuity. Every day you log quests, training, study, or check into your Life Calendar extends your root anchor network.
+              Visible branches mark discrete milestones. Subterranean roots record raw daily continuity. Every distinct calendar day with a real completed quest, personal task, focus session, tracker log, or check-in extends your root anchor network.
             </p>
             <div className="p-3 bg-[#08080A] rounded-[2px] border border-[#24242C] text-xs font-mono text-[#FAFAFA] flex flex-wrap items-center justify-between gap-2 tabular-nums">
               <span>&ldquo;Branches are milestones. Roots are daily execution.&rdquo;</span>
-              <span className="text-[#DC2626] text-[11px] font-bold">{activeCalendarDays.length} Active Days Anchored</span>
+              <span className="text-[#DC2626] text-[11px] font-bold">
+                {activeCalendarDays.length} Active {activeCalendarDays.length === 1 ? 'Day' : 'Days'} Anchored
+              </span>
             </div>
           </div>
 
           <div className="p-4 bg-[#121216] rounded-[2px] border border-[#24242C] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-mono uppercase tracking-wider text-[#A1A1AA] font-bold tabular-nums">
-                Anchor Node History ({activeCalendarDays.length} Dates Logged)
+                Anchor Node History ({activeCalendarDays.length} Active {activeCalendarDays.length === 1 ? 'Date' : 'Dates'})
               </h4>
               {onNavigateTab && (
                 <button
@@ -716,17 +997,23 @@ export const LegacyTreeView: React.FC<LegacyTreeViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 text-center">
-              {activeCalendarDays.slice(-24).reverse().map((date, idx) => (
-                <div
-                  key={date}
-                  className="p-2.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-[11px] font-mono text-[#FAFAFA] tabular-nums"
-                >
-                  <div className="text-[#DC2626] text-[10px] font-bold">Root #{activeCalendarDays.length - idx}</div>
-                  <div className="mt-0.5">{date}</div>
-                </div>
-              ))}
-            </div>
+            {activeCalendarDays.length === 0 ? (
+              <div className="p-4 bg-[#0B0B0E] border border-dashed border-[#24242C] rounded-[2px] text-xs text-[#71717A] leading-relaxed">
+                No active days anchored yet. Complete a quest, personal task, or focus session today to anchor Root #1.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 text-center">
+                {activeCalendarDays.slice(-24).reverse().map((date, idx) => (
+                  <div
+                    key={date}
+                    className="p-2.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] text-[11px] font-mono text-[#FAFAFA] tabular-nums"
+                  >
+                    <div className="text-[#DC2626] text-[10px] font-bold">Root #{activeCalendarDays.length - idx}</div>
+                    <div className="mt-0.5">{date}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

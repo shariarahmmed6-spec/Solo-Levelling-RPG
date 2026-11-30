@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { UserGoal, Mission, AppState } from '../types';
 import { playSound } from '../utils/sound';
+import { computeAgeYears, getTodayCalendarDate, parseCalendarDate } from '../utils/lifeHorizon';
 import {
   detectCategory,
   generateMissionName,
@@ -38,7 +39,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { ImageCropModal } from './identity/ImageCropModal';
-import { auth, signInWithGoogle, fetchStateFromCloud } from '../services/firebase';
+import { auth, signInWithGoogle, formatGoogleAuthError, fetchStateFromCloud } from '../services/firebase';
 import { saveAvatarToStorage } from '../utils/avatarStorage';
 
 interface SystemInitializationProps {
@@ -58,16 +59,9 @@ interface SystemInitializationProps {
 }
 
 export function calculateAge(birthDateString: string): number {
-  if (!birthDateString) return 0;
-  const dob = new Date(birthDateString);
-  if (isNaN(dob.getTime())) return 0;
-  const today = new Date();
-  let age = today.getFullYear() - dob.getFullYear();
-  const monthDiff = today.getMonth() - dob.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
-    age--;
-  }
-  return Math.max(0, age);
+  const dob = parseCalendarDate(birthDateString);
+  if (!dob) return 0;
+  return computeAgeYears(dob, getTodayCalendarDate());
 }
 
 const GOAL_SUGGESTIONS = [
@@ -136,9 +130,10 @@ export default function SystemInitialization({
         setRestoreMessage(`No saved profile found for ${user.email || 'this Google Account'}. Initialize a new profile below.`);
       }
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
+      const authError = formatGoogleAuthError(err);
+      setRestoreMessage(authError.message);
+      if (authError.kind !== 'cancelled') {
         console.error('[SystemInitialization] Restore failed:', err);
-        setRestoreMessage('Cloud restore interrupted or unavailable. Check network.');
         playSound('failure', soundEnabled);
       }
     } finally {
@@ -526,6 +521,7 @@ export default function SystemInitialization({
                       <img
                         src={avatar}
                         alt="System Identity"
+                        onError={() => setAvatar('')}
                         style={{ aspectRatio: '3 / 4', objectFit: 'cover' }}
                         className="w-full h-full object-cover select-none"
                       />
@@ -998,7 +994,12 @@ export default function SystemInitialization({
             <div className="flex items-center gap-4 bg-[#0B0B0E] border border-[#24242C] p-4 rounded-[2px]">
               <div className="w-14 h-14 rounded-[2px] overflow-hidden bg-[#08080A] border border-[#383844] flex items-center justify-center text-white text-xl font-display shrink-0">
                 {avatar ? (
-                  <img src={avatar} alt={name} className="w-full h-full object-cover" />
+                  <img
+                    src={avatar}
+                    alt={name}
+                    onError={() => setAvatar('')}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <span>{name.charAt(0).toUpperCase() || 'A'}</span>
                 )}

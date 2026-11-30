@@ -1,11 +1,22 @@
-import { AppState, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment, CrateOpeningRecord, SupplyCrateId, SupplyCrateRarity, PersonalJourneyData, CoinTransactionRecord, FocusCommandData, FocusSessionRecord } from '../types';
+import { AppState, AttributeXpEvent, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment, CrateOpeningRecord, SupplyCrateId, SupplyCrateRarity, PersonalJourneyData, CoinTransactionRecord, FocusCommandData, FocusSessionRecord, LegacyTreeData } from '../types';
 import { playSound } from './sound';
 import { generateGoalQuests } from './aiMissions';
 import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from '../data/systemFragmentsData';
 import { getCrateDefinition } from '../data/supplyCachesData';
 import { createDefaultPersonalJourney, normalizePersonalJourney } from '../data/journeyData';
 import { createDefaultFocusCommandData, normalizeFocusCommandData } from '../data/focusCommandData';
+import { createDefaultDailyPlanData } from '../data/dailyPlanData';
 import { isQuestEligibleForActiveDisplay } from '../data/goalManagementData';
+import {
+  ACHIEVEMENT_CATALOG,
+  computeBackfilledLifetimeCoinsEarned,
+  evaluateAchievementProgress,
+  formatAchievementTriggerFallback,
+  normalizeAchievementsCatalog
+} from '../data/achievementsData';
+import { mapFocusCategoryToStatKey } from '../data/attributesDossierData';
+import { evaluateLegacyTree } from '../data/legacyTreeData';
+import { parseQuestDisplay } from './questDisplay';
 import {
   calculateXpNeeded as canonicalCalculateXpNeeded,
   calculateStatXpNeeded as canonicalCalculateStatXpNeeded,
@@ -57,17 +68,37 @@ export function getRankFromLevel(level: number): string {
   return 'Rank E';
 }
 
-// Default list of achievements to seed (rebalanced coin rewards proportional to effort)
-export const defaultAchievements: Achievement[] = [
-  { id: 'first_workout', name: 'First Awakening', description: 'Log your first fitness workout to awaken your stats.', icon: 'Zap', category: 'Fitness', progressCurrent: 0, progressGoal: 1, unlocked: false, rewardCoins: 50 },
-  { id: 'streak_7', name: 'Iron Will', description: 'Maintain a 7-day completion streak of daily quests.', icon: 'Flame', category: 'Streak', progressCurrent: 0, progressGoal: 7, unlocked: false, rewardCoins: 150 },
-  { id: 'streak_30', name: 'Infinite Fortitude', description: 'Maintain a 30-day daily quest completion streak.', icon: 'ShieldAlert', category: 'Streak', progressCurrent: 0, progressGoal: 30, unlocked: false, rewardCoins: 450 },
-  { id: 'boss_defeat_1', name: 'Shadow Soldier', description: 'Defeat your first weekly Sunday Boss Battle.', icon: 'Sword', category: 'General', progressCurrent: 0, progressGoal: 1, unlocked: false, rewardCoins: 250 },
-  { id: 'study_500', name: 'Ruler of Wisdom', description: 'Log 500 total minutes of learning or deep work.', icon: 'BookOpen', category: 'Learning', progressCurrent: 0, progressGoal: 500, unlocked: false, rewardCoins: 175 },
-  { id: 'business_income', name: 'Monarch of Wealth', description: 'Accumulate 5,000 coins through disciplined execution.', icon: 'Coins', category: 'Business', progressCurrent: 0, progressGoal: 5000, unlocked: false, rewardCoins: 300 },
-  { id: 'faithful_weekly', name: 'Unshakable Faith', description: 'Pray all 5 daily prayers on the Faith Tracker for 7 days.', icon: 'Compass', category: 'Faith', progressCurrent: 0, progressGoal: 7, unlocked: false, rewardCoins: 200 },
-  { id: 'pushups_100', name: 'Strength of One', description: 'Log a total of 100 pushups on the Fitness Tracker.', icon: 'Activity', category: 'Fitness', progressCurrent: 0, progressGoal: 100, unlocked: false, rewardCoins: 100 }
-];
+// Default list of achievements to seed (23 system-tied achievements preserving all 8 originals)
+export const defaultAchievements: Achievement[] = ACHIEVEMENT_CATALOG.map((ach) => ({ ...ach }));
+
+function adjustCharacterCoins(char: Character, delta: number, isReversal = false): Character {
+  const safeCurrent = Math.max(0, Math.floor(Number.isFinite(char.coins) ? char.coins : 0));
+  const baseLifetime = Math.max(
+    typeof char.lifetimeCoinsEarned === 'number' && Number.isFinite(char.lifetimeCoinsEarned)
+      ? Math.floor(char.lifetimeCoinsEarned)
+      : 0,
+    safeCurrent
+  );
+  const nextCoins = Math.max(0, safeCurrent + delta);
+  let nextLifetime = baseLifetime;
+  if (delta > 0) {
+    nextLifetime = baseLifetime + delta;
+  } else if (delta < 0 && isReversal) {
+    nextLifetime = Math.max(0, baseLifetime + delta);
+  }
+  return {
+    ...char,
+    coins: nextCoins,
+    lifetimeCoinsEarned: nextLifetime
+  };
+}
+
+export interface AttributeXpEventMeta {
+  sourceType: AttributeXpEvent['sourceType'];
+  label: string;
+  referenceId?: string;
+  date?: string;
+}
 
 // Default starting inventory
 export const defaultInventory: InventoryItem[] = [
@@ -640,13 +671,18 @@ export function getInitialState(): AppState {
       soundEnabled: true,
       vibrationEnabled: true,
       notificationsEnabled: true,
-      themeMode: 'dark-cyber'
+      themeMode: 'dark-cyber',
+      motionIntensity: 'subtle',
+      particlesEnabled: true,
+      batterySaverMode: false,
+      treeAnimationsEnabled: true,
+      treeWindSoundEnabled: false
     },
     questPlanner: defaultQuestPlanner,
     missions: defaultMissions,
     lifeCalendarSettings: {
       expectedLifespanYears: 60,
-      birthDate: '2007-04-17',
+      birthDate: '',
       themeColor: 'cyan',
       showStats: true,
       showMotivations: true,
@@ -660,69 +696,118 @@ export function getInitialState(): AppState {
     crateClaims: [],
     personalJourney: createDefaultPersonalJourney(),
     coinTransactions: [],
-    focusCommand: createDefaultFocusCommandData()
+    focusCommand: createDefaultFocusCommandData(),
+    dailyPlan: createDefaultDailyPlanData(),
+    pinnedAchievementIds: [],
+    revealedAchievementIds: [],
+    guildParticipationCount: 0,
+    attributeXpLog: []
   };
 }
 
-// Check and unlock achievements
-export function updateAchievements(state: AppState): { unlockedList: Achievement[]; newState: AppState } {
+// Check and unlock achievements without ever re-locking already unlocked achievements
+export function updateAchievements(
+  state: AppState,
+  triggerAction?: string
+): { unlockedList: Achievement[]; newState: AppState } {
+  const normalizedCatalog = normalizeAchievementsCatalog(state.achievements);
+  const backfilledLifetime = state.character
+    ? computeBackfilledLifetimeCoinsEarned({
+        character: state.character,
+        coinTransactions: state.coinTransactions,
+        achievements: normalizedCatalog
+      })
+    : 0;
+
+  const evalState: AppState = state.character
+    ? {
+        ...state,
+        character: {
+          ...state.character,
+          lifetimeCoinsEarned: backfilledLifetime
+        },
+        achievements: normalizedCatalog
+      }
+    : { ...state, achievements: normalizedCatalog };
+
   const unlockedList: Achievement[] = [];
-  const updatedAchievements = state.achievements.map(ach => {
-    if (ach.unlocked) return ach;
+  const today = getTodayDateString();
 
-    let current = ach.progressCurrent;
+  const updatedAchievements = normalizedCatalog.map((ach) => {
+    const rawCurrent = evaluateAchievementProgress(evalState, ach);
 
-    if (ach.id === 'first_workout') {
-      current = state.fitnessLogs.length;
-    } else if (ach.id === 'streak_7') {
-      current = state.streak.currentStreak;
-    } else if (ach.id === 'streak_30') {
-      current = state.streak.currentStreak;
-    } else if (ach.id === 'boss_defeat_1') {
-      current = state.bossBattle && state.bossBattle.completed ? 1 : 0;
-    } else if (ach.id === 'study_500') {
-      const learnMins = state.learningLogs.reduce((acc, log) => acc + log.durationMinutes, 0);
-      const bizHrs = state.businessLogs.reduce((acc, log) => acc + log.deepWorkHours, 0) * 60;
-      const focusMins = (state.focusCommand?.sessions || [])
-        .filter((s) => s.phase === 'focus')
-        .reduce((acc, s) => acc + Math.round((s.actualFocusedSeconds || 0) / 60), 0);
-      current = learnMins + bizHrs + focusMins;
-    } else if (ach.id === 'business_income') {
-      current = state.character ? state.character.coins : 0;
-    } else if (ach.id === 'faithful_weekly') {
-      // Prayed all 5 prayers in a single day, check how many days logged
-      const daysAllPrayed = state.faithLogs.filter(log => 
-        log.prayers.fajr && log.prayers.dhuhr && log.prayers.asr && log.prayers.maghrib && log.prayers.isha
-      ).length;
-      current = daysAllPrayed;
-    } else if (ach.id === 'pushups_100') {
-      current = state.fitnessLogs.reduce((acc, log) => acc + log.pushups, 0);
+    // Bug fix (c): Never re-lock an already unlocked achievement
+    if (ach.unlocked) {
+      return {
+        ...ach,
+        unlocked: true,
+        progressCurrent: Math.max(ach.progressCurrent || 0, rawCurrent, ach.progressGoal)
+      };
     }
 
-    const isUnlocked = current >= ach.progressGoal;
-    if (isUnlocked && !ach.unlocked) {
-      unlockedList.push({ ...ach, progressCurrent: current, unlocked: true, unlockedAt: getTodayDateString() });
-      return { ...ach, progressCurrent: current, unlocked: true, unlockedAt: getTodayDateString() };
+    if (rawCurrent >= ach.progressGoal) {
+      const newlyUnlocked: Achievement = {
+        ...ach,
+        progressCurrent: rawCurrent,
+        unlocked: true,
+        unlockedAt: ach.unlockedAt || today,
+        unlockedByAction: triggerAction && triggerAction.trim().length > 0
+          ? triggerAction.trim()
+          : formatAchievementTriggerFallback(ach)
+      };
+      unlockedList.push(newlyUnlocked);
+      return newlyUnlocked;
     }
 
-    return { ...ach, progressCurrent: Math.min(current, ach.progressGoal) };
+    // Store raw real value internally; UI displays clamped values cleanly via getClampedAchievementProgress
+    return {
+      ...ach,
+      progressCurrent: rawCurrent
+    };
   });
 
-  let characterCoins = state.character ? state.character.coins : 0;
+  let updatedChar = evalState.character ? { ...evalState.character } : null;
   let coinTransactions = state.coinTransactions;
-  if (unlockedList.length > 0 && state.character) {
-    unlockedList.forEach(ach => {
-      characterCoins += ach.rewardCoins;
+
+  if (unlockedList.length > 0 && updatedChar) {
+    const titleSet = new Set<string>(Array.isArray(updatedChar.titles) ? updatedChar.titles : []);
+
+    unlockedList.forEach((ach) => {
       if (ach.rewardCoins > 0) {
+        updatedChar = adjustCharacterCoins(updatedChar!, ach.rewardCoins);
         coinTransactions = appendCoinTransaction(coinTransactions, {
           type: 'earn',
           amount: ach.rewardCoins,
-          balanceAfter: characterCoins,
+          balanceAfter: updatedChar.coins,
           source: `Achievement: ${ach.name}`,
           referenceId: ach.id
         });
       }
+
+      if (ach.rewardTitle) {
+        titleSet.add(ach.rewardTitle);
+      }
+
+      if (ach.rewardXp && ach.rewardXp > 0 && updatedChar) {
+        updatedChar.xp += ach.rewardXp;
+        let needed = calculateXpNeeded(updatedChar.level);
+        while (updatedChar.xp >= needed) {
+          updatedChar.xp -= needed;
+          updatedChar.level += 1;
+          updatedChar.rank = getRankFromLevel(updatedChar.level);
+          updatedChar.maxHp = 100 + (updatedChar.level - 1) * 15;
+          updatedChar.maxEnergy = 50 + (updatedChar.level - 1) * 5;
+          updatedChar.hp = updatedChar.maxHp;
+          updatedChar.energy = updatedChar.maxEnergy;
+          needed = calculateXpNeeded(updatedChar.level);
+        }
+        updatedChar.xpNeeded = calculateXpNeeded(updatedChar.level);
+      }
     });
+
+    if (updatedChar) {
+      updatedChar.titles = Array.from(titleSet);
+    }
   }
 
   return {
@@ -730,7 +815,7 @@ export function updateAchievements(state: AppState): { unlockedList: Achievement
     newState: {
       ...state,
       achievements: updatedAchievements,
-      character: state.character ? { ...state.character, coins: characterCoins } : null,
+      character: updatedChar,
       coinTransactions
     }
   };
@@ -740,24 +825,33 @@ export function updateAchievements(state: AppState): { unlockedList: Achievement
 export function addXp(
   state: AppState,
   amount: number,
-  category: keyof Character['stats'] | 'General'
+  category: keyof Character['stats'] | 'General',
+  xpEventMeta?: AttributeXpEventMeta
 ): { leveledUp: boolean; statLeveledUp: string | null; newState: AppState } {
   if (!state.character) return { leveledUp: false, statLeveledUp: null, newState: state };
 
   let leveledUp = false;
   let statLeveledUp: string | null = null;
   const oldLevel = state.character.level || 1;
-  const updatedChar: Character = {
+  let updatedChar: Character = {
     ...state.character,
     stats: { ...state.character.stats }
   };
 
   let coinTransactions = state.coinTransactions;
+  let attributeXpLog: AttributeXpEvent[] = Array.isArray(state.attributeXpLog)
+    ? [...state.attributeXpLog]
+    : [];
 
-  // 1. Add XP to Heatmap (never allow negative daily XP)
-  const today = getTodayDateString();
+  // 1. Add XP to Heatmap (never allow negative daily XP; delete zeroed date key on undo)
+  const today = xpEventMeta?.date || getTodayDateString();
   const updatedXpHistory = { ...state.xpHistory };
-  updatedXpHistory[today] = Math.max(0, (updatedXpHistory[today] || 0) + amount);
+  const nextDailyXp = Math.max(0, (updatedXpHistory[today] || 0) + amount);
+  if (nextDailyXp > 0) {
+    updatedXpHistory[today] = nextDailyXp;
+  } else {
+    delete updatedXpHistory[today];
+  }
 
   // 2. Add XP to specific stat (if not General)
   // Rebalanced: stat level-ups award modest coins without injecting cascade character XP.
@@ -772,7 +866,7 @@ export function addXp(
       statLeveledUp = category;
       neededForStat = calculateStatXpNeeded(stat.level);
 
-      updatedChar.coins += STAT_LEVEL_UP_COIN_BONUS;
+      updatedChar = adjustCharacterCoins(updatedChar, STAT_LEVEL_UP_COIN_BONUS);
       coinTransactions = appendCoinTransaction(coinTransactions, {
         type: 'earn',
         amount: STAT_LEVEL_UP_COIN_BONUS,
@@ -790,6 +884,24 @@ export function addXp(
     if (stat.xp < 0) stat.xp = 0;
     stat.xpNeeded = calculateStatXpNeeded(stat.level);
     updatedChar.stats[category] = stat;
+
+    // Record or reverse real attribute XP event
+    if (amount > 0) {
+      const eventRecord: AttributeXpEvent = {
+        id: `axp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        date: today,
+        stat: category,
+        xp: Math.round(amount),
+        sourceType: xpEventMeta?.sourceType || 'other',
+        label: xpEventMeta?.label || `${category} progression`,
+        ...(xpEventMeta?.referenceId ? { referenceId: xpEventMeta.referenceId } : {})
+      };
+      attributeXpLog = [eventRecord, ...attributeXpLog].slice(0, 250);
+    } else if (amount < 0 && xpEventMeta?.referenceId) {
+      attributeXpLog = attributeXpLog.filter(
+        (ev) => !(ev.referenceId === xpEventMeta.referenceId && ev.stat === category)
+      );
+    }
   }
 
   // 3. Add XP to character (Hardcore Escalating Curve)
@@ -806,7 +918,7 @@ export function addXp(
     updatedChar.energy = updatedChar.maxEnergy; // Refill energy on level up
 
     const levelBonus = getLevelUpCoinBonus(updatedChar.level);
-    updatedChar.coins += levelBonus;
+    updatedChar = adjustCharacterCoins(updatedChar, levelBonus);
     coinTransactions = appendCoinTransaction(coinTransactions, {
       type: 'earn',
       amount: levelBonus,
@@ -836,10 +948,14 @@ export function addXp(
     ...state,
     character: updatedChar,
     xpHistory: updatedXpHistory,
-    coinTransactions
+    coinTransactions,
+    attributeXpLog
   };
 
-  const { unlockedList, newState: achievementState } = updateAchievements(intermediateState);
+  const { unlockedList, newState: achievementState } = updateAchievements(
+    intermediateState,
+    xpEventMeta?.label
+  );
 
   let finalState = achievementState;
 
@@ -912,39 +1028,49 @@ export function toggleQuestCompletion(
 
   let nextState = { ...state, quests: updatedQuests };
 
+  const parsedQuestTitle = parseQuestDisplay(targetQuest, 0).title || targetQuest.text;
+
   if (rewardApplied && state.character) {
     // Apply rewards using mission-integrated XP allocator
     const activeQuest = updatedQuests.find(q => q.id === questId);
     const missionId = activeQuest?.missionId || getMissionIdFromCategory(activeQuest?.category);
 
     const oldLevel = state.character?.level || 1;
-    nextState = addMissionAndCharXp(nextState, missionId, rewardApplied.xp, activeQuest?.category || 'General');
+    nextState = addMissionAndCharXp(
+      nextState,
+      missionId,
+      rewardApplied.xp,
+      activeQuest?.category || 'General',
+      {
+        sourceType: 'quest',
+        label: parsedQuestTitle,
+        referenceId: questId,
+        date: activeQuest?.date || getTodayDateString()
+      }
+    );
     const newLevel = nextState.character?.level || 1;
     leveledUpFlag = newLevel > oldLevel;
 
-    // Apply coins & record validated ledger transaction
+    // Apply coins & record validated ledger transaction (reversal subtracts lifetimeCoinsEarned cleanly)
     if (nextState.character && rewardApplied.coins !== 0) {
-      const nextBalance = Math.max(0, nextState.character.coins + rewardApplied.coins);
-      nextState.character = {
-        ...nextState.character,
-        coins: nextBalance
-      };
+      const updatedChar = adjustCharacterCoins(
+        nextState.character,
+        rewardApplied.coins,
+        rewardApplied.coins < 0
+      );
+      nextState.character = updatedChar;
       nextState.coinTransactions = appendCoinTransaction(nextState.coinTransactions, {
         type: rewardApplied.coins > 0 ? 'earn' : 'reversal',
         amount: Math.abs(rewardApplied.coins),
-        balanceAfter: nextBalance,
+        balanceAfter: updatedChar.coins,
         source: rewardApplied.coins > 0 ? `Mission Completed: ${activeQuest?.category || 'General'}` : 'Mission Reversal',
         referenceId: questId
       });
     }
 
-    // Play sounds
+    // Play quest completion cue immediately; CinematicTakeover plays the synchronized levelUp cue on reveal
     if (rewardApplied.xp > 0) {
-      if (leveledUpFlag) {
-        playSound('levelUp', state.settings.soundEnabled);
-      } else {
-        playSound('reward', state.settings.soundEnabled);
-      }
+      playSound(leveledUpFlag ? 'missionComplete' : 'reward', state.settings.soundEnabled);
     }
   }
 
@@ -1008,7 +1134,10 @@ export function toggleQuestCompletion(
   nextState.streak = updatedStreak;
 
   // Final achievements check
-  const finalRes = updateAchievements(nextState);
+  const finalRes = updateAchievements(
+    nextState,
+    activeQuest?.completed ? `Completed quest: ${parsedQuestTitle}` : undefined
+  );
 
   return {
     completed: updatedQuests.find(q => q.id === questId)?.completed || false,
@@ -1038,6 +1167,8 @@ export interface QuestCompletionReceipt {
     achievements: Achievement[];
     personalJourney?: PersonalJourneyData;
     coinTransactions?: CoinTransactionRecord[];
+    attributeXpLog?: AttributeXpEvent[];
+    legacyTree?: LegacyTreeData;
   };
   afterFingerprint: {
     coins: number;
@@ -1116,7 +1247,9 @@ export function completeQuestTransaction(
     questPlanner: beforeWithMissions.questPlanner ? deepClone(beforeWithMissions.questPlanner) : undefined,
     achievements: deepClone(beforeWithMissions.achievements || []),
     personalJourney: beforeWithMissions.personalJourney ? deepClone(beforeWithMissions.personalJourney) : undefined,
-    coinTransactions: deepClone(beforeWithMissions.coinTransactions || [])
+    coinTransactions: deepClone(beforeWithMissions.coinTransactions || []),
+    attributeXpLog: deepClone(beforeWithMissions.attributeXpLog || []),
+    legacyTree: beforeWithMissions.legacyTree ? deepClone(beforeWithMissions.legacyTree) : undefined
   };
 
   const today = getTodayDateString();
@@ -1126,7 +1259,11 @@ export function completeQuestTransaction(
   const wasAllComplete = todayBefore.length > 0 && todayBefore.every(q => q.completed);
 
   const res = toggleQuestCompletion(beforeWithMissions, questId);
-  const nextState = res.newState;
+  const evaluatedTreeRes = evaluateLegacyTree(res.newState);
+  const nextState: AppState = {
+    ...res.newState,
+    legacyTree: evaluatedTreeRes.updatedTree
+  };
   const completedNow = nextState.quests.find(q => q.id === questId)?.completed === true;
 
   if (!completedNow || !nextState.character) {
@@ -1228,29 +1365,38 @@ export function undoQuestCompletionTransaction(
     (state.crateClaims || []).length === receipt.afterFingerprint.crateClaimsCount &&
     (state.crateHistory || []).length === receipt.afterFingerprint.crateHistoryCount;
 
-  // Case A: Exact atomic rollback (zero drift across XP, coins, level-up bonuses, stats, streaks, and achievements)
+  // Case A: Exact atomic rollback (zero drift across XP, coins, level-up bonuses, stats, streaks, achievements, and Legacy Tree)
   if (noInterveningProgression) {
     const restoredQuests = state.quests.map(q =>
-      q.id === receipt.questId ? { ...q, completed: false } : q
+      q.id === receipt.questId ? { ...q, completed: false, status: 'active' as const } : q
     );
+    const restoredBase: AppState = {
+      ...state,
+      quests: restoredQuests,
+      character: deepClone(receipt.beforeSnapshot.character),
+      missions: deepClone(receipt.beforeSnapshot.missions),
+      xpHistory: deepClone(receipt.beforeSnapshot.xpHistory),
+      streak: deepClone(receipt.beforeSnapshot.streak),
+      questPlanner: receipt.beforeSnapshot.questPlanner
+        ? deepClone(receipt.beforeSnapshot.questPlanner)
+        : state.questPlanner,
+      achievements: deepClone(receipt.beforeSnapshot.achievements),
+      personalJourney: receipt.beforeSnapshot.personalJourney
+        ? deepClone(receipt.beforeSnapshot.personalJourney)
+        : undefined,
+      coinTransactions: deepClone(receipt.beforeSnapshot.coinTransactions || []),
+      attributeXpLog: deepClone(receipt.beforeSnapshot.attributeXpLog || []),
+      legacyTree: receipt.beforeSnapshot.legacyTree
+        ? deepClone(receipt.beforeSnapshot.legacyTree)
+        : state.legacyTree
+    };
+    const recalculatedTree = evaluateLegacyTree(restoredBase).updatedTree;
     return {
       success: true,
       revertedExactSnapshot: true,
       newState: {
-        ...state,
-        quests: restoredQuests,
-        character: deepClone(receipt.beforeSnapshot.character),
-        missions: deepClone(receipt.beforeSnapshot.missions),
-        xpHistory: deepClone(receipt.beforeSnapshot.xpHistory),
-        streak: deepClone(receipt.beforeSnapshot.streak),
-        questPlanner: receipt.beforeSnapshot.questPlanner
-          ? deepClone(receipt.beforeSnapshot.questPlanner)
-          : state.questPlanner,
-        achievements: deepClone(receipt.beforeSnapshot.achievements),
-        personalJourney: receipt.beforeSnapshot.personalJourney
-          ? deepClone(receipt.beforeSnapshot.personalJourney)
-          : undefined,
-        coinTransactions: deepClone(receipt.beforeSnapshot.coinTransactions || [])
+        ...restoredBase,
+        legacyTree: recalculatedTree
       }
     };
   }
@@ -1290,10 +1436,14 @@ export function undoQuestCompletionTransaction(
 
   // Safe non-conflicting reversal (e.g., user completed a second independent quest while still holding sufficient credits/XP)
   const reversal = toggleQuestCompletion(state, receipt.questId);
+  const recalculatedTree = evaluateLegacyTree(reversal.newState).updatedTree;
   return {
     success: true,
     revertedExactSnapshot: false,
-    newState: reversal.newState
+    newState: {
+      ...reversal.newState,
+      legacyTree: recalculatedTree
+    }
   };
 }
 
@@ -1538,8 +1688,7 @@ export function openChest(
 
   // Apply coins, frames, and titles with strict deduplication
   if (nextState.character) {
-    const updatedChar = { ...nextState.character };
-    updatedChar.coins += coinsEarned;
+    const updatedChar = adjustCharacterCoins(nextState.character, coinsEarned);
     nextState.coinTransactions = appendCoinTransaction(nextState.coinTransactions, {
       type: 'earn',
       amount: coinsEarned,
@@ -1723,11 +1872,13 @@ export function updateBossTaskProgress(
     playSound('bossDefeated', state.settings.soundEnabled);
     
     // Add title and coins
-    const updatedChar = { ...nextState.character! };
+    let updatedChar = adjustCharacterCoins(nextState.character!, updatedBoss.rewardCoins);
     if (!updatedChar.titles.includes(updatedBoss.rewardTitle)) {
-      updatedChar.titles.push(updatedBoss.rewardTitle);
+      updatedChar = {
+        ...updatedChar,
+        titles: [...updatedChar.titles, updatedBoss.rewardTitle]
+      };
     }
-    updatedChar.coins += updatedBoss.rewardCoins;
     
     // Add Chest reward to inventory immutably and record boss claimKey to prevent duplicate claiming
     const bossClaimKey = `legendary_boss_${state.bossBattle.weekStartDate || getTodayDateString().slice(0, 7)}`;
@@ -1760,11 +1911,17 @@ export function updateBossTaskProgress(
     };
 
     // Apply XP reward
-    const xpRes = addXp(nextState, updatedBoss.rewardXp, 'General');
+    const xpRes = addXp(nextState, updatedBoss.rewardXp, 'General', {
+      sourceType: 'boss',
+      label: `Defeated Boss: ${updatedBoss.name}`
+    });
     nextState = xpRes.newState;
   }
 
-  const finalRes = updateAchievements(nextState);
+  const finalRes = updateAchievements(
+    nextState,
+    allCompleted ? `Defeated Boss: ${updatedBoss.name}` : undefined
+  );
   return {
     completedNow,
     newState: finalRes.newState
@@ -2023,13 +2180,23 @@ export function logFitness(state: AppState, log: Omit<FitnessLog, 'date'>): AppS
 
   // Apply XP to Strength & Agility on both character and fitness mission
   if (earnedXp > 0) {
-    nextState = addMissionAndCharXp(nextState, 'fitness', earnedXp, 'Strength');
+    nextState = addMissionAndCharXp(nextState, 'fitness', earnedXp, 'Strength', {
+      sourceType: 'fitness',
+      label: `Fitness workout (${log.pushups || 0} pushups${log.runKm ? `, ${log.runKm}km run` : ''})`,
+      referenceId: `fit_${today}`,
+      date: today
+    });
   }
 
   if (log.runKm > 0) {
     const agilityXp = Math.min(30, Math.floor(log.runKm * 5));
     if (agilityXp > 0) {
-      nextState = addMissionAndCharXp(nextState, 'fitness', agilityXp, 'Agility');
+      nextState = addMissionAndCharXp(nextState, 'fitness', agilityXp, 'Agility', {
+        sourceType: 'fitness',
+        label: `Running session (${log.runKm} km)`,
+        referenceId: `fit_${today}`,
+        date: today
+      });
     }
   }
 
@@ -2060,7 +2227,10 @@ export function logFitness(state: AppState, log: Omit<FitnessLog, 'date'>): AppS
     }
   }
 
-  return updateAchievements(nextState).newState;
+  return updateAchievements(
+    nextState,
+    `Logged fitness workout (${log.pushups || 0} pushups${log.runKm ? `, ${log.runKm}km run` : ''})`
+  ).newState;
 }
 
 // Log Learning Action
@@ -2090,7 +2260,12 @@ export function logLearning(state: AppState, log: Omit<LearningLog, 'id' | 'date
   }
 
   const cat: keyof Character['stats'] = 'Intelligence';
-  nextState = addMissionAndCharXp(nextState, 'hsc', earnedXp, cat);
+  nextState = addMissionAndCharXp(nextState, 'hsc', earnedXp, cat, {
+    sourceType: 'learning',
+    label: `Study (${durationMin}m): ${log.title || log.type}`,
+    referenceId: id,
+    date: today
+  });
 
   // Update HSC mission statistics!
   const durationHours = durationMin / 60;
@@ -2126,7 +2301,7 @@ export function logLearning(state: AppState, log: Omit<LearningLog, 'id' | 'date
     nextState = updateBossTaskProgress(nextState, 'bt_5', pagesRead).newState;
   }
 
-  return updateAchievements(nextState).newState;
+  return updateAchievements(nextState, `Logged study session: ${log.title || `${durationMin}m`}`).newState;
 }
 
 // Log Business Action
@@ -2149,18 +2324,21 @@ export function logBusiness(state: AppState, log: Omit<BusinessLog, 'id' | 'date
   const earnedCoins = Math.min(55, Math.floor(safeHours * 8) + Math.floor(safeTasks * 4));
 
   if (earnedXp > 0) {
-    nextState = addMissionAndCharXp(nextState, 'creator', earnedXp, 'Business');
+    nextState = addMissionAndCharXp(nextState, 'creator', earnedXp, 'Business', {
+      sourceType: 'business',
+      label: `Business deep work: ${log.projectName || `${safeHours}h`}`,
+      referenceId: id,
+      date: today
+    });
   }
 
   if (nextState.character && earnedCoins > 0) {
-    nextState.character = {
-      ...nextState.character,
-      coins: nextState.character.coins + earnedCoins
-    };
+    const updatedChar = adjustCharacterCoins(nextState.character, earnedCoins);
+    nextState.character = updatedChar;
     nextState.coinTransactions = appendCoinTransaction(nextState.coinTransactions, {
       type: 'earn',
       amount: earnedCoins,
-      balanceAfter: nextState.character.coins,
+      balanceAfter: updatedChar.coins,
       source: 'Business Deep Work Log',
       referenceId: id
     });
@@ -2197,7 +2375,10 @@ export function logBusiness(state: AppState, log: Omit<BusinessLog, 'id' | 'date
     nextState = updateBossTaskProgress(nextState, 'bt_4', safeHours).newState;
   }
 
-  return updateAchievements(nextState).newState;
+  return updateAchievements(
+    nextState,
+    `Logged business deep work: ${log.projectName || `${safeHours}h`}`
+  ).newState;
 }
 
 // Log Faith Action
@@ -2219,7 +2400,12 @@ export function logFaith(state: AppState, log: Omit<FaithLog, 'date'>): AppState
   earnedXp += Math.min(25, Math.floor(Math.max(0, log.dhikrCount) / 33) * 3);
 
   if (earnedXp > 0) {
-    nextState = addMissionAndCharXp(nextState, 'faith', earnedXp, 'Faith');
+    nextState = addMissionAndCharXp(nextState, 'faith', earnedXp, 'Faith', {
+      sourceType: 'faith',
+      label: `Faith log (${prayersDone}/5 prayers${log.quranPages ? `, ${log.quranPages}p Quran` : ''})`,
+      referenceId: `faith_${today}`,
+      date: today
+    });
   }
 
   // Increment mission statistics for prayers, quran pages, dhikr
@@ -2237,7 +2423,10 @@ export function logFaith(state: AppState, log: Omit<FaithLog, 'date'>): AppState
   // Update Faith Boss Battle progress
   nextState = updateMissionBossTaskProgress(nextState, 'faith', 'faith_b_salah', prayersDone);
 
-  return updateAchievements(nextState).newState;
+  return updateAchievements(
+    nextState,
+    `Logged Faith practice (${prayersDone}/5 prayers${log.quranPages ? `, ${log.quranPages}p Quran` : ''})`
+  ).newState;
 }
 
 // ==========================================
@@ -2467,7 +2656,8 @@ export function addMissionAndCharXp(
   state: AppState,
   missionId: 'hsc' | 'creator' | 'faith' | 'fitness' | string,
   amount: number,
-  category: keyof Character['stats'] | 'General' = 'General'
+  category: keyof Character['stats'] | 'General' = 'General',
+  xpEventMeta?: AttributeXpEventMeta
 ): AppState {
   let nextState = ensureMissionsExist(state);
   let missionLevelUpCoins = 0;
@@ -2509,15 +2699,16 @@ export function addMissionAndCharXp(
     return m;
   });
 
-  const nextCoinsAfterMission = nextState.character
-    ? nextState.character.coins + missionLevelUpCoins
-    : 0;
-  const nextCoinTransactions =
+  const nextCharAfterMission =
     nextState.character && missionLevelUpCoins > 0
+      ? adjustCharacterCoins(nextState.character, missionLevelUpCoins)
+      : nextState.character;
+  const nextCoinTransactions =
+    nextCharAfterMission && missionLevelUpCoins > 0
       ? appendCoinTransaction(nextState.coinTransactions, {
           type: 'earn',
           amount: missionLevelUpCoins,
-          balanceAfter: nextCoinsAfterMission,
+          balanceAfter: nextCharAfterMission.coins,
           source: `Mission Track Level Up (${missionId})`,
           referenceId: missionId
         })
@@ -2527,13 +2718,11 @@ export function addMissionAndCharXp(
     ...nextState,
     missions: updatedMissions,
     coinTransactions: nextCoinTransactions,
-    character: nextState.character
-      ? { ...nextState.character, coins: nextCoinsAfterMission }
-      : null
+    character: nextCharAfterMission
   };
 
   // Add identical XP to character overall
-  const xpRes = addXp(nextState, amount, category);
+  const xpRes = addXp(nextState, amount, category, xpEventMeta);
   return xpRes.newState;
 }
 
@@ -2628,11 +2817,14 @@ export function updateMissionBossTaskProgress(
 
       if (bossCompleted && !m.bossBattle.completed && nextState.character) {
         // Reward boss defeat
-        nextState.character.coins += m.bossBattle.rewardCoins;
-        // Add to active title list if not exists
-        if (!nextState.character.titles.includes(m.bossBattle.rewardTitle)) {
-          nextState.character.titles.push(m.bossBattle.rewardTitle);
+        let rewardedChar = adjustCharacterCoins(nextState.character, m.bossBattle.rewardCoins);
+        if (!rewardedChar.titles.includes(m.bossBattle.rewardTitle)) {
+          rewardedChar = {
+            ...rewardedChar,
+            titles: [...rewardedChar.titles, m.bossBattle.rewardTitle]
+          };
         }
+        nextState.character = rewardedChar;
         // Also award mission XP
         setTimeout(() => {
           playSound('achievement', state.settings.soundEnabled);
@@ -2710,27 +2902,30 @@ export function applyFocusSessionToAppState(
 
   const safeXp = Math.max(0, Math.min(150, Math.round(session.xpAwarded || 0)));
   const safeCoins = Math.max(0, Math.min(45, Math.round(session.coinsAwarded || 0)));
-  const statCategory = mapFocusCategoryToStatCategory(session.category);
+  const statCategory = mapFocusCategoryToStatKey(session.category);
+  const focusActionLabel = `Focus (${Math.round(session.actualFocusedMinutes || 0)}m): ${session.taskTitle}`;
 
   let leveledUp = false;
   if (safeXp > 0) {
-    const xpRes = addXp(nextState, safeXp, statCategory);
+    const xpRes = addXp(nextState, safeXp, statCategory, {
+      sourceType: 'focus',
+      label: focusActionLabel,
+      referenceId: session.id,
+      date: session.date || getTodayDateString()
+    });
     nextState = xpRes.newState;
     leveledUp = xpRes.leveledUp;
   }
 
   if (nextState.character && safeCoins > 0) {
-    const nextBalance = nextState.character.coins + safeCoins;
+    const updatedChar = adjustCharacterCoins(nextState.character, safeCoins);
     nextState = {
       ...nextState,
-      character: {
-        ...nextState.character,
-        coins: nextBalance
-      },
+      character: updatedChar,
       coinTransactions: appendCoinTransaction(nextState.coinTransactions, {
         type: 'earn',
         amount: safeCoins,
-        balanceAfter: nextBalance,
+        balanceAfter: updatedChar.coins,
         source: `Focus Session (${Math.round(session.actualFocusedMinutes)}m): ${session.taskTitle.slice(0, 42)}`,
         referenceId: session.id
       })
@@ -2757,6 +2952,9 @@ export function applyFocusSessionToAppState(
       })
     };
   }
+
+  // Evaluate focus & study achievements immediately
+  nextState = updateAchievements(nextState, `Completed focus session: ${session.taskTitle}`).newState;
 
   return {
     applied: true,

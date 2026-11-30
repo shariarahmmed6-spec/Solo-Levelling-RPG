@@ -1,18 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
+  FocusSessionRecord,
   FocusTargetSelection,
   FocusTask,
   FocusTaskCategory,
   FocusTaskPriority,
   Mission,
   PersonalAmbition,
+  PersonalTask,
   Quest,
   UserGoal
 } from '../../types';
 import {
   FOCUS_TASK_CATEGORIES,
+  getLocalDateStringFromMs,
   mapQuestOrGoalCategoryToFocusCategory
 } from '../../data/focusCommandData';
+import {
+  buildFocusTargetFromPersonalTask,
+  getTaskAccumulatedFocusMinutes,
+  getTodayPlanTasks
+} from '../../data/dailyPlanData';
 import {
   getConnectedGoalLabel,
   groupQuestsByCategory,
@@ -42,6 +50,9 @@ interface GoalOption {
 
 interface FocusTaskWorkspaceProps {
   tasks: FocusTask[];
+  personalTasks?: PersonalTask[];
+  focusSessions?: FocusSessionRecord[];
+  todayStr?: string;
   selectedTarget: FocusTargetSelection | null;
   todayQuests: Quest[];
   userGoals: UserGoal[];
@@ -62,6 +73,9 @@ type QueueTab = 'tasks' | 'quests' | 'goals';
 
 export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
   tasks,
+  personalTasks = [],
+  focusSessions = [],
+  todayStr,
   selectedTarget,
   todayQuests,
   userGoals,
@@ -76,6 +90,7 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
   onOpenManageGoals,
   initialQueueTab = 'tasks'
 }) => {
+  const resolvedTodayStr = todayStr || getLocalDateStringFromMs(Date.now());
   const [queueTab, setQueueTab] = useState<QueueTab>(initialQueueTab);
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [showTaskForm, setShowTaskForm] = useState(false);
@@ -144,6 +159,21 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
 
     return list;
   }, [userGoals, ambitions, missions]);
+
+  const pendingPersonalTasks = useMemo(
+    () =>
+      getTodayPlanTasks(personalTasks, resolvedTodayStr).filter(
+        (t) => !t.completed && (categoryFilter === 'All' || t.category === categoryFilter)
+      ),
+    [personalTasks, resolvedTodayStr, categoryFilter]
+  );
+
+  const totalOpenTasksCount = useMemo(
+    () =>
+      getTodayPlanTasks(personalTasks, resolvedTodayStr).filter((t) => !t.completed).length +
+      tasks.filter((t) => !t.completed).length,
+    [personalTasks, resolvedTodayStr, tasks]
+  );
 
   const sortedTasks = useMemo(() => {
     const priorityRank: Record<FocusTaskPriority, number> = { high: 0, medium: 1, low: 2 };
@@ -253,7 +283,7 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
         <div className="flex items-center gap-1" role="tablist" aria-label="Focus target source">
           {(
             [
-              { id: 'tasks', label: `Tasks (${tasks.filter((t) => !t.completed).length})` },
+              { id: 'tasks', label: `Tasks (${totalOpenTasksCount})` },
               { id: 'quests', label: `Quests (${activeQuests.length})` },
               { id: 'goals', label: `Goals (${goalOptions.length})` }
             ] as const
@@ -426,8 +456,92 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
             </div>
           )}
 
-          <div className="divide-y divide-[#24242C] max-h-[420px] overflow-y-auto">
-            {sortedTasks.length === 0 ? (
+          <div className="divide-y divide-[#24242C] max-h-[440px] overflow-y-auto">
+            {/* Today's Personal Tasks from MY TASKS */}
+            {pendingPersonalTasks.length > 0 && (
+              <div id="focus-personal-tasks-group">
+                <div className="px-4 py-2 bg-[#0B0B0E] flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono font-semibold uppercase tracking-[0.12em] text-[#A1A1AA]">
+                    My Tasks · Today
+                  </span>
+                  <span className="text-[10px] font-mono text-[#71717A] tabular-nums">
+                    {pendingPersonalTasks.length} open
+                  </span>
+                </div>
+                <div className="divide-y divide-[#24242C]">
+                  {pendingPersonalTasks.map((ptask) => {
+                    const isSelected =
+                      selectedTarget?.source === 'task' && selectedTarget.taskId === ptask.id;
+                    const loggedMins = getTaskAccumulatedFocusMinutes(ptask.id, focusSessions);
+
+                    return (
+                      <div
+                        key={ptask.id}
+                        id={`focus-personal-task-row-${ptask.id}`}
+                        data-selected={isSelected ? 'true' : 'false'}
+                        className={`px-4 py-2.5 flex items-start sm:items-center justify-between gap-3 transition-colors ${
+                          isSelected
+                            ? 'bg-[#19191F] border border-[#DC2626]/50'
+                            : 'hover:bg-[#19191F]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p
+                            className={`text-xs font-semibold leading-snug break-words ${
+                              isSelected ? 'text-[#FAFAFA] whitespace-normal' : 'text-[#FAFAFA] line-clamp-2'
+                            }`}
+                          >
+                            {ptask.title}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-[#71717A]">
+                            <span className={priorityColorClass(ptask.priority)}>
+                              {priorityLabel(ptask.priority)}
+                            </span>
+                            <span className="text-[#383844]" aria-hidden="true">·</span>
+                            <span className="text-[#A1A1AA]">{ptask.category}</span>
+                            {ptask.estimatedMinutes && (
+                              <>
+                                <span className="text-[#383844]" aria-hidden="true">·</span>
+                                <span className="tabular-nums">{ptask.estimatedMinutes}m</span>
+                              </>
+                            )}
+                            {loggedMins > 0 && (
+                              <>
+                                <span className="text-[#383844]" aria-hidden="true">·</span>
+                                <span className="text-[#FAFAFA] tabular-nums">{loggedMins}m focused</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={timerLocked}
+                          aria-pressed={isSelected}
+                          aria-label={
+                            isSelected ? `${ptask.title} selected` : `Select ${ptask.title}`
+                          }
+                          onClick={() => {
+                            if (timerLocked) return;
+                            onSelectTarget(buildFocusTargetFromPersonalTask(ptask));
+                          }}
+                          className={`min-h-[34px] px-3 py-1 text-[10px] font-mono font-semibold uppercase tracking-wider rounded-[2px] border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                            isSelected
+                              ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
+                              : 'bg-[#0B0B0E] border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#383844]'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3 shrink-0" />}
+                          <span>{isSelected ? 'SELECTED' : 'SELECT'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {pendingPersonalTasks.length === 0 && sortedTasks.length === 0 ? (
               <div className="p-6 text-center space-y-2">
                 <p className="text-xs text-[#A1A1AA]">
                   No focus tasks queued yet. Create a task or select an existing daily quest or goal.

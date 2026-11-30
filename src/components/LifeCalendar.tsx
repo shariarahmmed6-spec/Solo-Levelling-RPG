@@ -1,7 +1,18 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { AppState, DailyLifeArchive, LifeCalendarSettings } from '../types';
 import { playSound } from '../utils/sound';
 import { getTodayDateString } from '../utils/state';
+import {
+  buildDailyYearSlice,
+  buildLifetimeWeekCells,
+  buildMonthlyHorizonCells,
+  buildYearlyHorizonCells,
+  clampSelectedAgeYear,
+  computeLifetimeHorizonMetrics,
+  formatCalendarDateLong,
+  parseCalendarDate,
+  resolveEffectiveLifeCalendarSettings
+} from '../utils/lifeHorizon';
 import {
   Calendar,
   ChevronLeft,
@@ -14,49 +25,67 @@ import {
   BookOpen,
   Compass,
   Lock,
-  Check
+  Check,
+  AlertCircle,
+  Settings as SettingsIcon
 } from 'lucide-react';
+
+export type HorizonZoomLevel = 'daily' | 'monthly' | 'yearly' | 'lifetime';
 
 interface LifeCalendarProps {
   state: AppState;
   onUpdateState: (newState: AppState) => void;
+  onOpenSettings?: () => void;
+  initialZoomLevel?: HorizonZoomLevel;
+  referenceDate?: string;
 }
 
-export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps) {
+export default function LifeCalendar({
+  state,
+  onUpdateState,
+  onOpenSettings,
+  initialZoomLevel = 'daily',
+  referenceDate
+}: LifeCalendarProps) {
   const soundEnabled = state.settings.soundEnabled;
 
-  const settings: LifeCalendarSettings = useMemo(() => {
-    const fallbackBirthDate = state.character?.birthDate || '2007-04-17';
-    return (
-      state.lifeCalendarSettings || {
-        expectedLifespanYears: 60,
-        birthDate: fallbackBirthDate,
-        themeColor: 'cyan',
-        showStats: true,
-        showMotivations: true,
-        customMilestones: []
-      }
-    );
-  }, [state.lifeCalendarSettings, state.character?.birthDate]);
+  const todayStr = referenceDate || getTodayDateString();
 
-  const [zoomLevel, setZoomLevel] = useState<'daily' | 'monthly' | 'yearly' | 'lifetime'>('daily');
-  const [selectedYear, setSelectedYear] = useState<number>(() => {
-    const dob = new Date(settings.birthDate);
-    const today = new Date();
-    let age = today.getFullYear() - dob.getFullYear();
-    const m = today.getMonth() - dob.getMonth();
-    if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) {
-      age--;
+  const settings: LifeCalendarSettings = useMemo(
+    () => resolveEffectiveLifeCalendarSettings(state),
+    [state.lifeCalendarSettings, state.character?.birthDate]
+  );
+
+  const metrics = useMemo(
+    () => computeLifetimeHorizonMetrics(settings.birthDate, settings.expectedLifespanYears, todayStr),
+    [settings.birthDate, settings.expectedLifespanYears, todayStr]
+  );
+
+  const [zoomLevel, setZoomLevel] = useState<HorizonZoomLevel>(initialZoomLevel);
+  const [selectedYear, setSelectedYear] = useState<number>(() =>
+    metrics.valid ? clampSelectedAgeYear(metrics.currentAgeYears, metrics.lifespanYears) : 0
+  );
+
+  useEffect(() => {
+    if (!metrics.valid) {
+      setSelectedYear(0);
+      return;
     }
-    return Math.max(0, age);
-  });
+    setSelectedYear((prev) => clampSelectedAgeYear(prev, metrics.lifespanYears));
+  }, [metrics.valid, metrics.lifespanYears]);
+
+  const birthDateKey = metrics.valid ? metrics.birthDate.iso : '';
+  useEffect(() => {
+    if (metrics.valid) {
+      setSelectedYear(clampSelectedAgeYear(metrics.currentAgeYears, metrics.lifespanYears));
+    }
+  }, [birthDateKey]);
 
   const [selectedDateArchive, setSelectedDateArchive] = useState<string | null>(null);
   const [milestoneAge, setMilestoneAge] = useState<string>('');
   const [milestoneLabel, setMilestoneLabel] = useState<string>('');
   const [milestoneError, setMilestoneError] = useState<string>('');
 
-  const todayStr = getTodayDateString();
   const [todayReflection, setTodayReflection] = useState<string>(() => state.lifeReflections?.[todayStr] || '');
   const [reflectionSaved, setReflectionSaved] = useState<boolean>(false);
 
@@ -72,65 +101,10 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
   ];
 
   const currentQuote = useMemo(() => {
-    const d = new Date();
-    const index = (d.getFullYear() + d.getMonth() * 31 + d.getDate()) % quotes.length;
+    const todayCal = metrics.today;
+    const index = (todayCal.year + (todayCal.month - 1) * 31 + todayCal.day) % quotes.length;
     return quotes[index];
-  }, []);
-
-  const birthDateObj = useMemo(() => new Date(settings.birthDate), [settings.birthDate]);
-  const todayObj = useMemo(() => new Date(), []);
-
-  const {
-    currentAge,
-    daysLived,
-    daysRemaining,
-    weeksRemaining,
-    monthsRemaining,
-    yearsRemaining,
-    pctUsed,
-    pctRemaining
-  } = useMemo(() => {
-    const dob = birthDateObj;
-    const lifespan = settings.expectedLifespanYears;
-
-    const endDate = new Date(dob);
-    endDate.setFullYear(dob.getFullYear() + lifespan);
-
-    const diffLifespanTime = endDate.getTime() - dob.getTime();
-    const totalDays = Math.max(1, Math.ceil(diffLifespanTime / (1000 * 60 * 60 * 24)));
-
-    const diffLivedTime = todayObj.getTime() - dob.getTime();
-    const daysLived = Math.max(0, Math.ceil(diffLivedTime / (1000 * 60 * 60 * 24)));
-    const daysRemaining = Math.max(0, totalDays - daysLived);
-
-    let age = todayObj.getFullYear() - dob.getFullYear();
-    const m = todayObj.getMonth() - dob.getMonth();
-    if (m < 0 || (m === 0 && todayObj.getDate() < dob.getDate())) {
-      age--;
-    }
-    const currentAge = Math.max(0, age);
-
-    const weeksRemaining = Math.ceil(daysRemaining / 7);
-    const monthsRemaining = Math.max(
-      0,
-      lifespan * 12 - (todayObj.getFullYear() - dob.getFullYear()) * 12 - (todayObj.getMonth() - dob.getMonth())
-    );
-    const yearsRemaining = Math.max(0, lifespan - currentAge);
-
-    const pctUsed = Number(((daysLived / totalDays) * 100).toFixed(2));
-    const pctRemaining = Number((100 - pctUsed).toFixed(2));
-
-    return {
-      currentAge,
-      daysLived,
-      daysRemaining,
-      weeksRemaining,
-      monthsRemaining,
-      yearsRemaining,
-      pctUsed,
-      pctRemaining
-    };
-  }, [birthDateObj, todayObj, settings.expectedLifespanYears]);
+  }, [metrics.today.year, metrics.today.month, metrics.today.day]);
 
   const defaultMilestones = [
     { age: 18, label: 'Adulthood & Civic Responsibility' },
@@ -201,8 +175,8 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
     setMilestoneError('');
 
     const age = parseInt(milestoneAge, 10);
-    if (isNaN(age) || age <= 0 || age > settings.expectedLifespanYears) {
-      setMilestoneError(`Enter a valid age between 1 and ${settings.expectedLifespanYears}.`);
+    if (!Number.isFinite(age) || age <= 0 || age > metrics.lifespanYears) {
+      setMilestoneError(`Enter a valid age between 1 and ${metrics.lifespanYears}.`);
       playSound('failure', soundEnabled);
       return;
     }
@@ -221,10 +195,12 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
 
     const updatedCustom = [...(settings.customMilestones || []), newMilestone].sort((a, b) => a.ageYears - b.ageYears);
 
+    // Preserve user's saved lifeCalendarSettings fields without overwriting birthDate or lifespan
+    const persistedSettings = state.lifeCalendarSettings || settings;
     onUpdateState({
       ...state,
       lifeCalendarSettings: {
-        ...settings,
+        ...persistedSettings,
         customMilestones: updatedCustom
       }
     });
@@ -237,67 +213,87 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
   const handleDeleteMilestone = (id: string) => {
     playSound('click', soundEnabled);
     const updatedCustom = (settings.customMilestones || []).filter(m => m.id !== id);
+    const persistedSettings = state.lifeCalendarSettings || settings;
     onUpdateState({
       ...state,
       lifeCalendarSettings: {
-        ...settings,
+        ...persistedSettings,
         customMilestones: updatedCustom
       }
     });
   };
 
+  const renderMissingOrInvalidBirthDateState = () => {
+    if (metrics.valid) return null;
+
+    const headline =
+      metrics.reason === 'missing'
+        ? 'Date of birth required'
+        : metrics.reason === 'future'
+          ? 'Date of birth cannot be in the future'
+          : 'Saved date of birth is invalid';
+
+    const detail =
+      metrics.reason === 'missing'
+        ? 'Your profile does not have a date of birth configured yet. Add your date of birth in Settings to calculate your Lifetime Deep Horizon.'
+        : metrics.reason === 'future'
+          ? `The saved date of birth (${metrics.rawBirthDate}) is later than today (${metrics.today.iso}). Update your date of birth in Settings to calculate your Lifetime Deep Horizon.`
+          : `The saved date of birth${metrics.rawBirthDate ? ` ("${metrics.rawBirthDate}")` : ''} could not be read as a valid calendar date. Update your date of birth in Settings to restore your Lifetime Deep Horizon.`;
+
+    return (
+      <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-6 sm:p-8">
+        <div className="max-w-xl space-y-4">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#DC2626] shrink-0 mt-0.5" />
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#71717A] block">
+                Profile Incomplete
+              </span>
+              <h3 className="font-display text-base text-[#FAFAFA] tracking-tight">
+                {headline}
+              </h3>
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                {detail}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  playSound('click', soundEnabled);
+                  onOpenSettings();
+                }}
+                className="min-h-[40px] px-4 py-2 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] text-xs font-mono font-semibold uppercase tracking-wider rounded-[2px] cursor-pointer flex items-center gap-2 transition-colors"
+              >
+                <SettingsIcon className="w-3.5 h-3.5" />
+                <span>Open Settings</span>
+              </button>
+            )}
+            <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
+              Configured Horizon Target: {metrics.lifespanYears} Years
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderDailyDetailView = () => {
-    const startYear = birthDateObj.getFullYear() + selectedYear;
+    if (!metrics.valid) return null;
 
-    const days: { dateStr: string; label: string; state: 'past' | 'today' | 'future'; dateObj: Date }[] = [];
-    const birthYear = birthDateObj.getFullYear();
-    const dobMonth = birthDateObj.getMonth();
-    const dobDate = birthDateObj.getDate();
-
-    const yearStart = new Date(birthYear + selectedYear, dobMonth, dobDate);
-    const yearEnd = new Date(birthYear + selectedYear + 1, dobMonth, dobDate);
-
-    const cur = new Date(yearStart);
-    while (cur < yearEnd) {
-      const year = cur.getFullYear();
-      const month = String(cur.getMonth() + 1).padStart(2, '0');
-      const date = String(cur.getDate()).padStart(2, '0');
-      const curDateStr = `${year}-${month}-${date}`;
-
-      let dayState: 'past' | 'today' | 'future' = 'past';
-      const compareCur = new Date(year, cur.getMonth(), cur.getDate()).getTime();
-      const compareToday = new Date(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate()).getTime();
-
-      if (compareCur === compareToday) dayState = 'today';
-      else if (compareCur > compareToday) dayState = 'future';
-
-      days.push({
-        dateStr: curDateStr,
-        label: cur.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
-        state: dayState,
-        dateObj: new Date(cur)
-      });
-
-      cur.setDate(cur.getDate() + 1);
-    }
-
-    const monthsGroup: { [monthName: string]: typeof days } = {};
-    days.forEach(d => {
-      const mName = d.dateObj.toLocaleDateString('en-US', { month: 'long' });
-      if (!monthsGroup[mName]) monthsGroup[mName] = [];
-      monthsGroup[mName].push(d);
-    });
-
-    const isCurrentYear = selectedYear === currentAge;
+    const slice = buildDailyYearSlice(metrics, selectedYear);
 
     return (
       <div className="space-y-5">
         <div className="flex items-center justify-between bg-[#0B0B0E] p-3 rounded-[2px] border border-[#24242C]">
           <button
             type="button"
-            disabled={selectedYear === 0}
+            disabled={slice.selectedYear <= 0}
             onClick={() => {
-              setSelectedYear(prev => prev - 1);
+              setSelectedYear(prev => clampSelectedAgeYear(prev - 1, metrics.lifespanYears));
               playSound('click', soundEnabled);
             }}
             className="min-h-[40px] min-w-[40px] flex items-center justify-center bg-[#121216] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] rounded-[2px] cursor-pointer disabled:opacity-30 transition-colors"
@@ -310,16 +306,16 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
               Active Time Slice
             </span>
             <span className="text-xs font-bold font-mono text-[#FAFAFA] uppercase">
-              Year {selectedYear + 1} · Age {selectedYear} · {startYear}–{startYear + 1}
-              {isCurrentYear && <span className="ml-2 text-[#DC2626]">Current</span>}
+              Year {slice.selectedYear + 1} · Age {slice.selectedYear} · {slice.startYear}–{slice.endYear}
+              {slice.isCurrentYear && <span className="ml-2 text-[#DC2626]">Current</span>}
             </span>
           </div>
 
           <button
             type="button"
-            disabled={selectedYear >= settings.expectedLifespanYears - 1}
+            disabled={slice.selectedYear >= metrics.lifespanYears - 1}
             onClick={() => {
-              setSelectedYear(prev => prev + 1);
+              setSelectedYear(prev => clampSelectedAgeYear(prev + 1, metrics.lifespanYears));
               playSound('click', soundEnabled);
             }}
             className="min-h-[40px] min-w-[40px] flex items-center justify-center bg-[#121216] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] rounded-[2px] cursor-pointer disabled:opacity-30 transition-colors"
@@ -328,26 +324,26 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
           </button>
         </div>
 
-        {milestonesMap[selectedYear] && (
+        {milestonesMap[slice.selectedYear] && (
           <div className="flex items-center gap-3 bg-[#0B0B0E] border border-[#DC2626] p-3.5 rounded-[2px]">
             <Trophy className="w-4 h-4 text-[#DC2626] shrink-0" />
             <div className="text-xs">
               <span className="font-mono text-[10px] text-[#71717A] uppercase block">Milestone Horizon</span>
               <span className="font-mono text-[#FAFAFA] font-semibold uppercase">
-                Age {selectedYear}: {milestonesMap[selectedYear]}
+                Age {slice.selectedYear}: {milestonesMap[slice.selectedYear]}
               </span>
             </div>
           </div>
         )}
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {Object.entries(monthsGroup).map(([mName, mDays]) => (
-            <div key={mName} className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3 space-y-2">
+          {slice.monthGroups.map((group) => (
+            <div key={group.key} className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3 space-y-2">
               <span className="text-[10px] font-mono text-[#71717A] uppercase block font-semibold tracking-wider border-b border-[#24242C] pb-1">
-                {mName}
+                {group.label}
               </span>
               <div className="grid grid-cols-7 gap-1">
-                {mDays.map(d => {
+                {group.days.map(d => {
                   const hasArchive = state.lifeHistoryArchive?.[d.dateStr];
                   const hasReflection = state.lifeReflections?.[d.dateStr];
                   const isToday = d.state === 'today';
@@ -386,37 +382,20 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
   };
 
   const renderMonthlyView = () => {
-    const totalMonths = settings.expectedLifespanYears * 12;
-    const months: { ageYears: number; monthIndex: number; state: 'past' | 'today' | 'future'; dateStr: string }[] = [];
-    const monthsLivedTotal =
-      (todayObj.getFullYear() - birthDateObj.getFullYear()) * 12 + (todayObj.getMonth() - birthDateObj.getMonth());
+    if (!metrics.valid) return null;
 
-    for (let i = 0; i < totalMonths; i++) {
-      const ageYears = Math.floor(i / 12);
-      const monthIndex = i % 12;
-
-      const targetDate = new Date(birthDateObj);
-      targetDate.setMonth(birthDateObj.getMonth() + i);
-      const y = targetDate.getFullYear();
-      const m = String(targetDate.getMonth() + 1).padStart(2, '0');
-
-      let mState: 'past' | 'today' | 'future' = 'past';
-      if (i === monthsLivedTotal) mState = 'today';
-      else if (i > monthsLivedTotal) mState = 'future';
-
-      months.push({ ageYears, monthIndex, state: mState, dateStr: `${y}-${m}-01` });
-    }
+    const months = buildMonthlyHorizonCells(metrics);
 
     return (
       <div className="space-y-4">
         <div className="flex justify-between items-center text-[11px] font-mono text-[#71717A] uppercase tabular-nums">
           <span>Age 0</span>
-          <span>Monthly Matrix ({totalMonths} Months)</span>
-          <span>Age {settings.expectedLifespanYears}</span>
+          <span>Monthly Matrix ({metrics.totalMonths.toLocaleString()} Months)</span>
+          <span>Age {metrics.lifespanYears}</span>
         </div>
 
         <div className="grid grid-cols-12 gap-1.5 p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px]">
-          {months.map((m, idx) => {
+          {months.map((m) => {
             const isMilestoneYear = milestonesMap[m.ageYears] && m.monthIndex === 0;
             const isToday = m.state === 'today';
             const cellColor =
@@ -425,12 +404,12 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
             return (
               <button
                 type="button"
-                key={idx}
+                key={m.index}
                 className={`aspect-square rounded-[1px] border flex items-center justify-center transition-colors cursor-pointer relative group ${cellColor} ${
                   isMilestoneYear && m.state !== 'today' ? 'border-[#FAFAFA]' : ''
                 }`}
                 onClick={() => {
-                  setSelectedYear(m.ageYears);
+                  setSelectedYear(clampSelectedAgeYear(m.ageYears, metrics.lifespanYears));
                   setZoomLevel('daily');
                   playSound('click', soundEnabled);
                 }}
@@ -450,15 +429,9 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
   };
 
   const renderYearlyView = () => {
-    const totalYears = settings.expectedLifespanYears;
-    const years: { ageYears: number; state: 'past' | 'today' | 'future' }[] = [];
+    if (!metrics.valid) return null;
 
-    for (let i = 0; i < totalYears; i++) {
-      let yState: 'past' | 'today' | 'future' = 'past';
-      if (i === currentAge) yState = 'today';
-      else if (i > currentAge) yState = 'future';
-      years.push({ ageYears: i, state: yState });
-    }
+    const years = buildYearlyHorizonCells(metrics);
 
     return (
       <div className="space-y-4">
@@ -480,7 +453,7 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
                 type="button"
                 key={y.ageYears}
                 onClick={() => {
-                  setSelectedYear(y.ageYears);
+                  setSelectedYear(clampSelectedAgeYear(y.ageYears, metrics.lifespanYears));
                   setZoomLevel('daily');
                   playSound('click', soundEnabled);
                 }}
@@ -498,7 +471,7 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
                 </span>
 
                 <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 hidden group-hover:block z-20 bg-[#060608] border border-[#383844] text-[10px] font-mono py-1 px-2 rounded-[2px] whitespace-nowrap text-[#FAFAFA] pointer-events-none">
-                  Age {y.ageYears} ({birthDateObj.getFullYear() + y.ageYears})
+                  Age {y.ageYears} ({y.calendarYear})
                   {milestonesMap[y.ageYears] && ` · ${milestonesMap[y.ageYears]}`}
                 </div>
               </button>
@@ -510,21 +483,9 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
   };
 
   const renderLifetimeView = () => {
-    const totalYears = settings.expectedLifespanYears;
-    const totalWeeks = totalYears * 52;
-    const weeks: { ageYears: number; weekIndex: number; state: 'past' | 'today' | 'future' }[] = [];
+    if (!metrics.valid) return null;
 
-    const diffTime = todayObj.getTime() - birthDateObj.getTime();
-    const weeksLivedTotal = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24 * 7)));
-
-    for (let i = 0; i < totalWeeks; i++) {
-      const ageYears = Math.floor(i / 52);
-      const weekIndex = i % 52;
-      let wState: 'past' | 'today' | 'future' = 'past';
-      if (i === weeksLivedTotal) wState = 'today';
-      else if (i > weeksLivedTotal) wState = 'future';
-      weeks.push({ ageYears, weekIndex, state: wState });
-    }
+    const { totalYears, totalWeeks, weeks } = buildLifetimeWeekCells(metrics);
 
     return (
       <div className="space-y-4">
@@ -568,7 +529,7 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
                           type="button"
                           key={wIdx}
                           onClick={() => {
-                            setSelectedYear(yIdx);
+                            setSelectedYear(clampSelectedAgeYear(yIdx, metrics.lifespanYears));
                             setZoomLevel('daily');
                             playSound('click', soundEnabled);
                           }}
@@ -598,11 +559,10 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
 
     const archive: DailyLifeArchive | undefined = state.lifeHistoryArchive?.[selectedDateArchive];
     const reflection = state.lifeReflections?.[selectedDateArchive] || archive?.reflection;
-    const formattedDate = new Date(selectedDateArchive).toLocaleDateString('en-GB', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric'
-    });
+    const parsedArchiveDate = parseCalendarDate(selectedDateArchive);
+    const formattedDate = parsedArchiveDate
+      ? formatCalendarDateLong(parsedArchiveDate)
+      : selectedDateArchive;
 
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#060608]/85 p-4">
@@ -799,47 +759,68 @@ export default function LifeCalendar({ state, onUpdateState }: LifeCalendarProps
         </div>
       </div>
 
-      {/* Telemetry */}
-      {settings.showStats && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 tabular-nums font-mono">
-          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
-            <span className="text-[10px] text-[#71717A] uppercase block">Age</span>
-            <span className="font-display text-lg text-[#FAFAFA] block">{currentAge} Years</span>
-            <span className="text-[10px] text-[#71717A] block">{settings.birthDate}</span>
-          </div>
+      {!metrics.valid ? (
+        renderMissingOrInvalidBirthDateState()
+      ) : (
+        <>
+          {/* Telemetry */}
+          {settings.showStats && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 tabular-nums font-mono">
+              <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
+                <span className="text-[10px] text-[#71717A] uppercase block">Age</span>
+                <span className="font-display text-lg text-[#FAFAFA] block">{metrics.currentAgeYears} Years</span>
+                <span className="text-[10px] text-[#71717A] block">
+                  {metrics.birthDate.iso} · {metrics.lifespanYears}y Target
+                </span>
+              </div>
 
-          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
-            <span className="text-[10px] text-[#71717A] uppercase block">Elapsed</span>
-            <span className="font-display text-lg text-[#FAFAFA] block">{daysLived.toLocaleString()} Days</span>
-            <span className="text-[10px] text-[#71717A] block">{pctUsed}% Spent</span>
-          </div>
+              <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
+                <span className="text-[10px] text-[#71717A] uppercase block">Elapsed</span>
+                <span className="font-display text-lg text-[#FAFAFA] block">
+                  {metrics.daysElapsed.toLocaleString()} Days
+                </span>
+                <span className="text-[10px] text-[#71717A] block">{metrics.pctElapsed}% Spent</span>
+              </div>
 
-          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
-            <span className="text-[10px] text-[#71717A] uppercase block">Remaining</span>
-            <span className="font-display text-lg text-[#DC2626] block">{daysRemaining.toLocaleString()} Days</span>
-            <span className="text-[10px] text-[#71717A] block">{pctRemaining}% Open</span>
-          </div>
+              <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
+                <span className="text-[10px] text-[#71717A] uppercase block">Remaining</span>
+                <span className="font-display text-lg text-[#DC2626] block">
+                  {metrics.daysRemaining.toLocaleString()} Days
+                </span>
+                <span className="text-[10px] text-[#71717A] block">
+                  {metrics.hasEnded ? '0% Open · Horizon Reached' : `${metrics.pctRemaining}% Open`}
+                </span>
+              </div>
 
-          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
-            <span className="text-[10px] text-[#71717A] uppercase block">Horizon Breakdown</span>
-            <div className="text-[11px] text-[#A1A1AA] leading-snug">
-              {weeksRemaining.toLocaleString()} Weeks
-              <br />
-              {monthsRemaining.toLocaleString()} Months
-              <br />
-              {yearsRemaining} Years
+              <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 space-y-1">
+                <span className="text-[10px] text-[#71717A] uppercase block">Horizon Breakdown</span>
+                <div className="text-[11px] text-[#A1A1AA] leading-snug space-y-0.5">
+                  <div>
+                    <span className="text-[#FAFAFA]">{metrics.weeksRemaining.toLocaleString()}</span> Weeks left ·{' '}
+                    <span className="text-[#71717A]">{metrics.weeksElapsed.toLocaleString()} elapsed</span>
+                  </div>
+                  <div>
+                    <span className="text-[#FAFAFA]">{metrics.monthsRemaining.toLocaleString()}</span> Months left ·{' '}
+                    <span className="text-[#71717A]">{metrics.monthsElapsed.toLocaleString()} elapsed</span>
+                  </div>
+                  <div>
+                    <span className="text-[#FAFAFA]">{metrics.yearsRemaining}</span> Years left ·{' '}
+                    <span className="text-[#71717A]">{metrics.yearsElapsed} elapsed</span>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          )}
 
-      {/* Calendar Grid */}
-      <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6">
-        {zoomLevel === 'daily' && renderDailyDetailView()}
-        {zoomLevel === 'monthly' && renderMonthlyView()}
-        {zoomLevel === 'yearly' && renderYearlyView()}
-        {zoomLevel === 'lifetime' && renderLifetimeView()}
-      </div>
+          {/* Calendar Grid */}
+          <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6">
+            {zoomLevel === 'daily' && renderDailyDetailView()}
+            {zoomLevel === 'monthly' && renderMonthlyView()}
+            {zoomLevel === 'yearly' && renderYearlyView()}
+            {zoomLevel === 'lifetime' && renderLifetimeView()}
+          </div>
+        </>
+      )}
 
       {/* Reflection & Milestones */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

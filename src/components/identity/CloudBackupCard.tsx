@@ -4,6 +4,7 @@ import {
   auth,
   signInWithGoogle,
   signOutUser,
+  formatGoogleAuthError,
   saveStateToCloud,
   fetchStateFromCloud,
   CloudSaveData
@@ -32,6 +33,7 @@ export const CloudBackupCard: React.FC<CloudBackupCardProps> = ({
   soundEnabled = true
 }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [photoError, setPhotoError] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(() => {
@@ -45,6 +47,7 @@ export const CloudBackupCard: React.FC<CloudBackupCardProps> = ({
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
+      setPhotoError(false);
     });
     return () => unsubscribe();
   }, []);
@@ -80,9 +83,10 @@ export const CloudBackupCard: React.FC<CloudBackupCardProps> = ({
       playSound('achievement', soundEnabled);
       setSyncStatusMessage('Progression backed up to Cloud.');
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
+      const authError = formatGoogleAuthError(err);
+      setSyncStatusMessage(authError.message);
+      if (authError.kind !== 'cancelled') {
         console.error('[CloudSync] Login or sync error:', err);
-        setSyncStatusMessage('Google connection was cancelled or interrupted.');
         playSound('failure', soundEnabled);
       }
     } finally {
@@ -242,11 +246,12 @@ export const CloudBackupCard: React.FC<CloudBackupCardProps> = ({
           <div className="space-y-4">
             <div className="p-4 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] flex flex-col sm:flex-row items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
-                {currentUser.photoURL ? (
+                {currentUser.photoURL && !photoError ? (
                   <img
                     src={currentUser.photoURL}
                     alt="Google Account"
                     referrerPolicy="no-referrer"
+                    onError={() => setPhotoError(true)}
                     className="w-10 h-10 rounded-[2px] border border-[#383844] object-cover"
                   />
                 ) : (

@@ -746,7 +746,8 @@ export function runGoalManagementTests(): void {
         fullState: state,
         onUpdateJourney: () => {},
         onDismissQuest: () => {},
-        onOpenManageGoals: () => {}
+        onOpenManageGoals: () => {},
+        initialSectionTab: 'quests'
       })
     );
     const activeSaasQuest = activeAfterDelete.find((q) => q.goalId === addedGoalId)!;

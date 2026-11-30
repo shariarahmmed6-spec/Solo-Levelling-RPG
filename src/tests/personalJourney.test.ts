@@ -466,7 +466,8 @@ export async function runPersonalJourneyTests() {
         questPlanner: state.questPlanner,
         onUpdateQuestPlanner: () => {},
         fullState: state,
-        onUpdateJourney: () => {}
+        onUpdateJourney: () => {},
+        initialSectionTab: 'quests'
       })
     );
 
@@ -504,6 +505,7 @@ export async function runPersonalJourneyTests() {
         onUpdateQuestPlanner: () => {},
         fullState: state,
         onUpdateJourney: () => {},
+        initialSectionTab: 'quests',
         initialExpandedIds: [firstQuest.id]
       })
     );

@@ -93,7 +93,7 @@ export default defineConfig(({ command }) => {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
-              if (id.includes('firebase')) return 'firebase';
+              if (id.includes('node_modules/firebase/') || id.includes('node_modules/@firebase/')) return 'firebase';
               if (id.includes('recharts') || id.includes('d3-')) return 'charts';
               if (id.includes('lucide-react')) return 'icons';
               if (id.includes('motion')) return 'motion';

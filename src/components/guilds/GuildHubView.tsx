@@ -28,7 +28,7 @@ import {
   getActiveGuildMission,
   getPublicGuilds
 } from '../../services/guildService';
-import { signInWithGoogle, auth } from '../../services/firebase';
+import { signInWithGoogle, formatGoogleAuthError, auth } from '../../services/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { AppState } from '../../types';
 import { GuildEmblemIcon } from './GuildEmblemIcon';
@@ -40,6 +40,7 @@ import { WeeklyMissionDetailModal } from './WeeklyMissionDetailModal';
 import { GuildSafetyModal } from './GuildSafetyModal';
 import { ProfileAvatar } from '../ProfileAvatar';
 import { playSound } from '../../utils/sound';
+import { updateAchievements } from '../../utils/state';
 
 interface GuildHubViewProps {
   fullState: AppState;
@@ -103,6 +104,20 @@ export const GuildHubView: React.FC<GuildHubViewProps> = ({
         setCurrentGuild(g);
         setGuildMembers(mems);
         setActiveMission(mission);
+        onUpdateState((prev) => {
+          const alreadyTracked =
+            (prev.guildParticipationCount || 0) >= 1 &&
+            (prev.achievements || []).some((a) => a.id === 'guild_ally' && a.unlocked);
+          if (alreadyTracked) return prev;
+          const nextWithGuild: AppState = {
+            ...prev,
+            guildParticipationCount: Math.max(prev.guildParticipationCount || 0, 1)
+          };
+          return updateAchievements(
+            nextWithGuild,
+            g?.name ? `Joined Guild: ${g.name}` : 'Joined a Guild'
+          ).newState;
+        });
       } else {
         try {
           const featured = await getPublicGuilds('');
@@ -139,9 +154,11 @@ export const GuildHubView: React.FC<GuildHubViewProps> = ({
       setCurrentUser(user);
       await loadGuildData();
     } catch (err: any) {
-      if (err?.code !== 'auth/popup-closed-by-user') {
+      const authError = formatGoogleAuthError(err);
+      setErrorMessage(authError.message);
+      if (authError.kind !== 'cancelled') {
         console.error('[GuildHub] Auth error:', err);
-        setErrorMessage('Google Authentication was cancelled or interrupted.');
+        playSound('failure', soundEnabled);
       }
     } finally {
       setIsAuthenticating(false);
@@ -151,14 +168,20 @@ export const GuildHubView: React.FC<GuildHubViewProps> = ({
   const handleRewardClaimed = (coinsAwarded: number, xpAwarded: number) => {
     onUpdateState((prev) => {
       if (!prev.character) return prev;
-      return {
+      const baseLifetime = Math.max(
+        prev.character.lifetimeCoinsEarned || 0,
+        prev.character.coins || 0
+      );
+      const nextWithReward: AppState = {
         ...prev,
         character: {
           ...prev.character,
           coins: prev.character.coins + coinsAwarded,
+          lifetimeCoinsEarned: baseLifetime + Math.max(0, coinsAwarded),
           xp: prev.character.xp + xpAwarded
         }
       };
+      return updateAchievements(nextWithReward, 'Claimed Guild Mission Reward').newState;
     });
   };
 

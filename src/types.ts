@@ -81,6 +81,7 @@ export interface Character {
   energy: number;
   maxEnergy: number;
   coins: number;
+  lifetimeCoinsEarned?: number;
   activeTitle: string;
   titles: string[];
   equippedFrame?: string;
@@ -154,21 +155,36 @@ export interface BossBattle {
   weekStartDate: string; // YYYY-MM-DD
 }
 
+export type AchievementRarity = 'Common' | 'Rare' | 'Epic' | 'Legendary';
+
 export interface Achievement {
   id: string;
   name: string;
   description: string;
   icon: string; // Name of Lucide icon
   category: 'General' | 'Fitness' | 'Learning' | 'Business' | 'Faith' | 'Streak';
+  rarity?: AchievementRarity;
   progressCurrent: number;
   progressGoal: number;
   unlocked: boolean;
   unlockedAt?: string;
+  unlockedByAction?: string;
   rewardCoins: number;
+  rewardXp?: number;
   rewardCrate?: 'common' | 'rare' | 'epic' | 'legendary';
   rewardFragmentNumber?: number;
   rewardFrameId?: string;
   rewardTitle?: string;
+}
+
+export interface AttributeXpEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  stat: keyof Character['stats'];
+  xp: number;
+  sourceType: 'quest' | 'focus' | 'fitness' | 'learning' | 'business' | 'faith' | 'boss' | 'other';
+  label: string;
+  referenceId?: string;
 }
 
 export type SupplyCrateId = 'crate_common' | 'chest_rare' | 'chest_epic' | 'chest_legendary';
@@ -428,6 +444,9 @@ export interface LegacyTreeData {
   memoryCapsules: MemoryCapsule[];
   lastDailyMessageDate?: string;
   isEternalAwakened?: boolean;
+  seenMilestoneIds?: string[];
+  seenLeafCount?: number;
+  lastEvaluatedActiveDays?: number;
 }
 
 export type SoundEventId =
@@ -444,11 +463,18 @@ export type SoundEventId =
 
 export type SoundCategoryId = 'interface' | 'progression' | 'operations' | 'social';
 
+export type SoundPackId = 'cinematic' | 'minimal' | 'silent';
+
+export type MotionIntensity = 'off' | 'subtle' | 'cinematic';
+
 export interface SoundSettings {
   masterEnabled: boolean;
   volume: number; // 0 to 100
+  soundPack?: SoundPackId;
+  ambientEnabled?: boolean;
   categories: Record<SoundCategoryId, boolean>;
   events: Record<SoundEventId, boolean>;
+  eventVolumes?: Partial<Record<SoundEventId, number>>; // 0 to 100 per event
 }
 
 export type DayContextMode = 'active' | 'rest' | 'difficult' | 'paused_goals';
@@ -505,12 +531,18 @@ export interface JourneyMemory {
 export interface DailyReflection {
   id: string;
   date: string; // YYYY-MM-DD
+  title?: string;
+  promptUsed?: string;
   gratefulFor?: string;
   proudOf?: string;
   learned?: string;
   whatWasDifficult?: string;
+  whyStarted?: string;
+  wantToRemember?: string;
+  wantToImprove?: string;
   tomorrowIntention?: string;
   savedAt: string;
+  updatedAt?: string;
 }
 
 export interface DayContextRecord {
@@ -634,6 +666,35 @@ export interface FocusTargetSelection {
   questId?: string;
   missionId?: string;
   connectedGoalTitle?: string;
+  estimatedMinutes?: number;
+}
+
+export type PersonalTaskPriority = 'low' | 'medium' | 'high';
+
+export interface PersonalTask {
+  id: string;
+  userId?: string;
+  title: string;
+  description?: string;
+  category: string;
+  priority: PersonalTaskPriority;
+  estimatedMinutes?: number;
+  deadline?: string;
+  reminder?: string;
+  completed: boolean;
+  completedAt?: string | null;
+  scheduledDate: string; // YYYY-MM-DD
+  order: number;
+  linkedGoalId?: string;
+  linkedGoalTitle?: string;
+  carryOverDismissedDate?: string;
+  createdAt: string; // ISO
+  updatedAt: string; // ISO
+}
+
+export interface DailyPlanData {
+  tasks: PersonalTask[];
+  customCategories: string[];
 }
 
 export interface FocusPendingNotification {
@@ -726,6 +787,11 @@ export interface AppState {
     vibrationEnabled: boolean;
     notificationsEnabled: boolean;
     themeMode: ThemeMode;
+    motionIntensity?: MotionIntensity;
+    particlesEnabled?: boolean;
+    batterySaverMode?: boolean;
+    treeAnimationsEnabled?: boolean;
+    treeWindSoundEnabled?: boolean;
   };
   systemFragments?: SystemFragment[];
   founderClaimed?: boolean;
@@ -740,6 +806,11 @@ export interface AppState {
   personalJourney?: PersonalJourneyData;
   coinTransactions?: CoinTransactionRecord[];
   focusCommand?: FocusCommandData;
+  dailyPlan?: DailyPlanData;
+  pinnedAchievementIds?: string[];
+  revealedAchievementIds?: string[];
+  guildParticipationCount?: number;
+  attributeXpLog?: AttributeXpEvent[];
 }
 
 

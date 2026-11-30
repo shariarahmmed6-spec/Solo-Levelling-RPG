@@ -26,29 +26,39 @@ import type { JourneyDimensionTab } from './journey/MyJourneyView';
 import {
   DAY_CONTEXT_META,
   DEFAULT_VISIBLE_CATEGORIES,
-  buildAccomplishmentsTimeline,
   computeGrowthComparisons,
-  deriveMissionPurpose,
   detectReturnAndDayContext,
   getNextMeaningfulStep,
-  getTimeOfDayGreeting,
   normalizePersonalJourney
 } from '../data/journeyData';
 import {
   getActiveUserGoals,
-  getEligibleDailyQuests,
   getPrimaryUserGoal,
-  getVisibleCompletedQuests
+  isMissionActiveForGoals
 } from '../data/goalManagementData';
 import {
-  Trophy,
+  PACE_MODE_DESCRIPTIONS,
+  buildJourneyMoments,
+  computeCapacityAndMilestones,
+  computeJourneyEvidence,
+  computeJourneyHeroContent,
+  getPrioritizedTodayCommitments
+} from '../data/overviewJourneyData';
+import { JourneyProgressSection } from './overview/JourneyProgressSection';
+import { CapacityGrowthPanel } from './overview/CapacityGrowthPanel';
+import { TodaysCommitmentsSection } from './overview/TodaysCommitmentsSection';
+import { MomentsThatMatterSection } from './overview/MomentsThatMatterSection';
+import {
+  RARITY_META,
+  getAchievementRarity,
+  normalizeAchievementsCatalog,
+  sanitizePinnedAchievementIds
+} from '../data/achievementsData';
+import {
   Coins,
   Flame,
-  Zap,
-  Heart,
   ChevronRight,
   ArrowRight,
-  HeartPulse,
   Camera,
   Shield,
   BookOpen,
@@ -57,14 +67,13 @@ import {
   Dumbbell,
   Target,
   Bookmark,
-  Check,
   Pause,
   Play,
-  SlidersHorizontal,
   PenLine,
-  TreePine,
   Star,
-  Lock
+  Lock,
+  Pin,
+  Trophy
 } from 'lucide-react';
 
 interface DashboardProps {
@@ -88,23 +97,10 @@ interface DashboardProps {
   onToggleQuest?: (id: string) => void;
   onUpdateJourney?: (updater: (prev: PersonalJourneyData) => PersonalJourneyData) => void;
   onOpenJourneyTab?: (subTab: JourneyDimensionTab) => void;
+  pinnedAchievements?: Achievement[];
 }
 
-const PACE_OPTIONS: { mode: DayContextMode; label: string }[] = [
-  { mode: 'active', label: 'Focused' },
-  { mode: 'rest', label: 'Rest Day' },
-  { mode: 'difficult', label: 'Difficult Day' },
-  { mode: 'paused_goals', label: 'Paused' }
-];
-
-const CATEGORY_LABELS: Record<DashboardProgressCategory, string> = {
-  study: 'Study & Learning',
-  fitness: 'Physical Training',
-  faith: 'Faith & Devotion',
-  business: 'Career & Craft',
-  discipline: 'Daily Consistency',
-  custom: 'Personal Ambitions'
-};
+const PACE_MODES: DayContextMode[] = ['active', 'rest', 'difficult', 'paused_goals'];
 
 function getMissionIcon(mission: Mission) {
   switch (mission.id) {
@@ -145,11 +141,13 @@ export default function Dashboard({
   fullState,
   onToggleQuest,
   onUpdateJourney,
-  onOpenJourneyTab
+  onOpenJourneyTab,
+  pinnedAchievements
 }: DashboardProps) {
   const [selectedMission, setSelectedMission] = useState<Mission | null>(null);
-  const [showCustomizeCategories, setShowCustomizeCategories] = useState(false);
   const [isReflectionModalOpen, setIsReflectionModalOpen] = useState(false);
+  const [activityPeriodDays, setActivityPeriodDays] = useState<7 | 14>(7);
+  const [showAllMissions, setShowAllMissions] = useState(false);
 
   const todayStr = getTodayDateString();
   const journeyDay = calculateMissionDay(character.createdAt);
@@ -185,9 +183,40 @@ export default function Dashboard({
     [effectiveState]
   );
 
+  const showcaseAchievements = useMemo(() => {
+    if (Array.isArray(pinnedAchievements) && pinnedAchievements.length > 0) {
+      return pinnedAchievements.filter((a) => a.unlocked).slice(0, 3);
+    }
+    const normalized = normalizeAchievementsCatalog(effectiveState.achievements);
+    const ids = sanitizePinnedAchievementIds(effectiveState.pinnedAchievementIds, normalized);
+    return ids
+      .map((id) => normalized.find((a) => a.id === id))
+      .filter((a): a is Achievement => Boolean(a));
+  }, [pinnedAchievements, effectiveState.achievements, effectiveState.pinnedAchievementIds]);
+
   const pace = useMemo(
     () => detectReturnAndDayContext(effectiveState, todayStr),
     [effectiveState, todayStr]
+  );
+
+  const hero = useMemo(
+    () => computeJourneyHeroContent(effectiveState, todayStr, journeyDay),
+    [effectiveState, todayStr, journeyDay]
+  );
+
+  const evidence = useMemo(
+    () => computeJourneyEvidence(effectiveState, todayStr, activityPeriodDays),
+    [effectiveState, todayStr, activityPeriodDays]
+  );
+
+  const capacity = useMemo(
+    () => computeCapacityAndMilestones(effectiveState),
+    [effectiveState]
+  );
+
+  const moments = useMemo(
+    () => buildJourneyMoments(effectiveState),
+    [effectiveState]
   );
 
   const nextStep = useMemo(
@@ -200,64 +229,50 @@ export default function Dashboard({
     [effectiveState]
   );
 
-  const timeline = useMemo(
-    () => buildAccomplishmentsTimeline(effectiveState),
-    [effectiveState]
-  );
-
-  const visibleCategoryIds = journey.dashboardPreferences.visibleCategories.length > 0
-    ? journey.dashboardPreferences.visibleCategories
-    : DEFAULT_VISIBLE_CATEGORIES;
+  const visibleCategoryIds =
+    journey.dashboardPreferences.visibleCategories.length > 0
+      ? journey.dashboardPreferences.visibleCategories
+      : DEFAULT_VISIBLE_CATEGORIES;
 
   const visibleGrowthSummaries = useMemo(
     () => growthSummaries.filter((g) => visibleCategoryIds.includes(g.id)),
     [growthSummaries, visibleCategoryIds]
   );
 
-  const hpPercent = Math.min(100, Math.round(((character.hp ?? 0) / Math.max(1, character.maxHp ?? 100)) * 100));
-  const energyPercent = Math.min(100, Math.round(((character.energy ?? 0) / Math.max(1, character.maxEnergy ?? 50)) * 100));
-  const xpPercent = Math.min(100, Math.round(((character.xp ?? 0) / Math.max(1, character.xpNeeded ?? 100)) * 100));
-
-  const todayActiveQuests = useMemo(
-    () => getEligibleDailyQuests(quests, character.goals, todayStr),
-    [quests, character.goals, todayStr]
-  );
-  const todayCompletedQuests = useMemo(
-    () => getVisibleCompletedQuests(quests, todayStr),
-    [quests, todayStr]
-  );
-  const completedToday = todayCompletedQuests.length;
-  const totalToday = todayActiveQuests.length + todayCompletedQuests.length;
-  const questsPct = totalToday > 0 ? Math.round((completedToday / totalToday) * 100) : 0;
-
-  const featuredCommitments = useMemo(
-    () => [...todayActiveQuests, ...todayCompletedQuests].slice(0, 4),
-    [todayActiveQuests, todayCompletedQuests]
+  const todayCommitments = useMemo(
+    () => getPrioritizedTodayCommitments(quests, character, todayStr, 5),
+    [quests, character, todayStr]
   );
 
-  const activeAmbitions = journey.identity.longTermAmbitions.filter((a) => a.status === 'active');
   const activeUserGoals = useMemo(() => getActiveUserGoals(character.goals), [character.goals]);
   const primaryGoal = useMemo(() => getPrimaryUserGoal(character.goals), [character.goals]);
+  const activeAmbitions = journey.identity.longTermAmbitions.filter((a) => a.status === 'active');
   const todayReflection = journey.reflections.find((r) => r.date === todayStr);
   const reflectionDismissedToday = (journey.dashboardPreferences.dismissedReflectionDates || []).includes(todayStr);
 
-  const recentHighlights = useMemo(() => timeline.slice(0, 3), [timeline]);
-  const recentMemory = journey.memories[0] || null;
-  const recentAchievements = useMemo(
-    () =>
-      achievements
-        .filter((a) => a.unlocked)
-        .sort((a, b) => {
-          const d1 = a.unlockedAt ? new Date(a.unlockedAt).getTime() : 0;
-          const d2 = b.unlockedAt ? new Date(b.unlockedAt).getTime() : 0;
-          return d2 - d1;
-        })
-        .slice(0, 2),
-    [achievements]
+  // Filter mission tracks cleanly (show active/relevant tracks first; keep paused tracks toggleable)
+  const sortedMissions = useMemo(() => {
+    const active = missions.filter((m) =>
+      isMissionActiveForGoals(m, character.goals, journey.pausedMissionIds)
+    );
+    const paused = missions.filter(
+      (m) => !isMissionActiveForGoals(m, character.goals, journey.pausedMissionIds)
+    );
+    return [...active, ...paused];
+  }, [missions, character.goals, journey.pausedMissionIds]);
+
+  const displayedMissions = showAllMissions ? sortedMissions : sortedMissions.slice(0, 3);
+
+  const hasConfiguredIdentity = Boolean(
+    journey.identity.futureSelfTitle.trim() ||
+      journey.identity.futureSelfVision.trim() ||
+      journey.identity.whyIStarted.trim() ||
+      journey.identity.personalValues.length > 0
   );
 
-  const hpPotion = inventory.find((i) => i.id === 'potion_hp');
-  const energyDrink = inventory.find((i) => i.id === 'energy_drink');
+  const handlePlayClick = () => {
+    playSound('click', soundEnabled);
+  };
 
   const applyJourneyUpdate = (updater: (prev: PersonalJourneyData) => PersonalJourneyData) => {
     if (onUpdateJourney) {
@@ -268,7 +283,7 @@ export default function Dashboard({
   };
 
   const handleSelectDayMode = (mode: DayContextMode) => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     applyJourneyUpdate((prev) => ({
       ...prev,
       dayContexts: {
@@ -283,11 +298,10 @@ export default function Dashboard({
   };
 
   const handleToggleDashboardCategory = (catId: DashboardProgressCategory) => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     applyJourneyUpdate((prev) => {
       const current = prev.dashboardPreferences.visibleCategories;
       const exists = current.includes(catId);
-      // Keep at least 1 category visible
       if (exists && current.length <= 1) return prev;
       const next = exists ? current.filter((c) => c !== catId) : [...current, catId];
       return {
@@ -301,7 +315,7 @@ export default function Dashboard({
   };
 
   const handleTogglePauseMission = (missionId: string) => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     applyJourneyUpdate((prev) => {
       const isPaused = prev.pausedMissionIds.includes(missionId);
       return {
@@ -314,7 +328,7 @@ export default function Dashboard({
   };
 
   const handleSaveReflection = (reflection: DailyReflection) => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     applyJourneyUpdate((prev) => {
       const filtered = prev.reflections.filter((r) => r.date !== reflection.date);
       return {
@@ -332,7 +346,7 @@ export default function Dashboard({
   };
 
   const handleSkipReflectionToday = () => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     applyJourneyUpdate((prev) => ({
       ...prev,
       dashboardPreferences: {
@@ -346,7 +360,7 @@ export default function Dashboard({
   };
 
   const handleOpenJourney = (subTab: JourneyDimensionTab = 'built') => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     if (onOpenJourneyTab) {
       onOpenJourneyTab(subTab);
     } else {
@@ -355,19 +369,19 @@ export default function Dashboard({
   };
 
   const handleExecuteNextStep = () => {
-    playSound('click', soundEnabled);
+    handlePlayClick();
     if (nextStep.actionType === 'toggle_quest' && nextStep.targetId && onToggleQuest) {
+      // Goes through App.tsx two-step completion confirmation dialog — never bypasses safety
       onToggleQuest(nextStep.targetId);
     } else if (nextStep.actionType === 'open_reflection') {
       setIsReflectionModalOpen(true);
     } else if (nextStep.actionType === 'navigate' && nextStep.targetId) {
       if (nextStep.targetId === 'journey') {
-        const subTab: JourneyDimensionTab =
-          !journey.identity.futureSelfTitle && journey.identity.personalValues.length === 0
-            ? 'becoming'
-            : pace.todayMode === 'difficult'
-              ? 'moments'
-              : 'built';
+        const subTab: JourneyDimensionTab = !hasConfiguredIdentity
+          ? 'becoming'
+          : pace.todayMode === 'difficult'
+            ? 'moments'
+            : 'built';
         handleOpenJourney(subTab);
       } else {
         onNavigate(nextStep.targetId);
@@ -382,859 +396,671 @@ export default function Dashboard({
   };
 
   const paceMeta = DAY_CONTEXT_META[pace.todayMode];
+  const paceDetail = PACE_MODE_DESCRIPTIONS[pace.todayMode];
 
   return (
-    <div className="space-y-6">
-      {/* 1. Personal Greeting, Identity & Today's Pace */}
-      <section className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-4 min-w-0">
-            <ProfileAvatar
-              avatar={character.avatar}
-              equippedFrame={character.equippedFrame}
-              level={character.level}
-              size="md"
-              showLevelBadge={true}
-              isClickable={!!onEditIdentity}
-              onClick={onEditIdentity}
-            />
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em] tabular-nums">
-                <span>Day {journeyDay} of Your Journey</span>
-                <span className="text-[#383844]">/</span>
-                <span className="text-[#A1A1AA]">{character.rank}</span>
-                <span className="text-[#383844]">·</span>
-                <span className="text-[#FAFAFA] truncate">{character.activeTitle}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="font-display text-xl sm:text-2xl text-[#FAFAFA] tracking-tight">
-                  {getTimeOfDayGreeting(character.name)}
-                </h1>
-                {onEditIdentity && (
-                  <button
-                    type="button"
-                    onClick={onEditIdentity}
-                    title="Edit Identity"
-                    className="p-1.5 rounded-[2px] bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors cursor-pointer"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <p className="text-xs text-[#A1A1AA] leading-relaxed max-w-2xl">
-                {paceMeta.guidance}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div className="bg-[#0B0B0E] border border-[#24242C] px-3.5 py-2 rounded-[2px] flex items-center gap-2 font-mono text-xs tabular-nums">
-              <Coins className="w-4 h-4 text-[#A1A1AA]" />
-              <span className="font-bold text-[#FAFAFA]">{(character.coins ?? 0).toLocaleString()}</span>
-              <span className="text-[#71717A] uppercase text-[10px] tracking-wider">Coins</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleOpenJourney('built')}
-              className="min-h-[40px] px-4 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#383844] hover:border-[#DC2626] text-[#FAFAFA] font-mono text-xs uppercase tracking-wider rounded-[2px] flex items-center gap-2 cursor-pointer transition-colors"
-            >
-              <Bookmark className="w-3.5 h-3.5 text-[#DC2626]" />
-              <span>My Journey</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Today's Pace Selector */}
-        <div className="pt-4 border-t border-[#24242C] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
-            Today&apos;s Pace
-            <span className="text-[#383844] mx-2">/</span>
-            <span className="text-[#A1A1AA] normal-case tracking-normal font-sans">
-              {paceMeta.affirmation}
-            </span>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Select today's pace"
-            className="inline-grid grid-cols-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-1 gap-1 shrink-0"
-          >
-            {PACE_OPTIONS.map((opt) => {
-              const active = pace.todayMode === opt.mode;
-              return (
-                <button
-                  key={opt.mode}
-                  type="button"
-                  onClick={() => handleSelectDayMode(opt.mode)}
-                  className={`px-2.5 py-1.5 text-[10px] font-mono uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-[#DC2626] text-[#FAFAFA] font-semibold'
-                      : 'text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#19191F]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* 2. Gentle Support / Welcome Back Panel (Difficult Day, Rest Day, Paused, or Returning After Absence) */}
-      {pace.needsGentleSupport && (
+    <div className="flex flex-col lg:grid lg:grid-cols-12 gap-5 animate-journey-enter">
+      {/* =====================================================================
+          ROW 1 (Desktop: Full Width · Mobile: #1) — JOURNEY HERO & DAILY PACE
+         ===================================================================== */}
+      <div className="order-1 lg:order-1 lg:col-span-12 space-y-5">
         <section
-          id="gentle-support-panel"
-          className="bg-[#121216] border border-[#383844] rounded-[2px] p-5 space-y-4"
+          id="overview-journey-hero"
+          aria-label="Your Journey Overview"
+          className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 space-y-5"
         >
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#A1A1AA]">
-                {pace.isReturningAfterAbsence
-                  ? `Welcome Back · ${pace.daysSinceLastActive} Days Since Your Last Entry`
-                  : paceMeta.label}
+          {/* Top Identity & Actions Row */}
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
+            <div className="flex items-start gap-4 min-w-0">
+              <ProfileAvatar
+                avatar={character.avatar}
+                equippedFrame={character.equippedFrame}
+                level={character.level}
+                size="md"
+                showLevelBadge={true}
+                isClickable={!!onEditIdentity}
+                onClick={onEditIdentity}
+              />
+
+              <div className="space-y-2 min-w-0">
+                {/* Quiet Unboxed Identity Metadata Line */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-[#71717A] tabular-nums">
+                  <span className="text-[#FAFAFA] font-semibold">{character.name}</span>
+                  <span className="text-[#383844]" aria-hidden="true">·</span>
+                  <span>Day {hero.journeyDay}</span>
+                  <span className="text-[#383844]" aria-hidden="true">·</span>
+                  <span className="text-[#A1A1AA]">{character.rank}</span>
+                  {character.activeTitle && (
+                    <>
+                      <span className="text-[#383844]" aria-hidden="true">·</span>
+                      <span className="text-[#A1A1AA] truncate max-w-[200px]">
+                        {character.activeTitle}
+                      </span>
+                    </>
+                  )}
+                  {hero.founderLabel && (
+                    <>
+                      <span className="text-[#383844]" aria-hidden="true">·</span>
+                      <span className="text-[#DC2626] font-semibold whitespace-nowrap">
+                        {hero.founderLabel}
+                      </span>
+                    </>
+                  )}
+                  {onEditIdentity && (
+                    <button
+                      type="button"
+                      onClick={onEditIdentity}
+                      title="Edit Profile Avatar & Name"
+                      aria-label="Edit profile avatar and name"
+                      className="ml-1 inline-flex items-center justify-center p-1 rounded-[2px] text-[#71717A] hover:text-[#FAFAFA] hover:bg-[#19191F] transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Contextual Emotional Headline */}
+                <h1 className="font-display text-xl sm:text-2xl lg:text-[26px] text-[#FAFAFA] tracking-tight leading-snug max-w-2xl [text-wrap:balance]">
+                  {hero.headline}
+                </h1>
+
+                <p className="text-xs sm:text-sm text-[#A1A1AA] leading-relaxed max-w-2xl">
+                  {hero.subline}
+                </p>
               </div>
-              <h2 className="font-display text-base text-[#FAFAFA]">
-                Everything you have built is still here.
-              </h2>
-              <p className="text-xs text-[#A1A1AA] leading-relaxed max-w-2xl">
-                {pace.isReturningAfterAbsence
-                  ? 'Stepping away does not erase your work. Your past milestones, logs, and memories remain permanently yours. Start with one small step whenever you are ready.'
-                  : pace.todayMode === 'difficult'
-                    ? 'A hard day is not a setback to who you are becoming. You do not need to finish everything today — protecting your peace or taking one small step is enough.'
-                    : pace.todayMode === 'rest'
-                      ? 'Rest days sustain long-term discipline. Take today to recover without guilt — your history and achievements stay intact.'
-                      : 'Your paused goals are waiting quietly without penalty. Resume them when life has room again.'}
-              </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleOpenJourney('built')}
-              className="min-h-[40px] px-4 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-xs uppercase tracking-wider rounded-[2px] flex items-center gap-2 cursor-pointer transition-colors shrink-0 self-start"
+            {/* Right Utility Actions: Coins + My Journey Shortcut */}
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <div className="min-h-[40px] px-3.5 py-2 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] flex items-center gap-2 font-mono text-xs tabular-nums">
+                <Coins className="w-4 h-4 text-[#A1A1AA]" />
+                <span className="font-bold text-[#FAFAFA]">
+                  {(character.coins ?? 0).toLocaleString()}
+                </span>
+                <span className="text-[#71717A] text-[11px]">Coins</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleOpenJourney('built')}
+                className="min-h-[40px] px-4 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#383844] hover:border-[#DC2626] text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Bookmark className="w-3.5 h-3.5 text-[#DC2626]" />
+                <span>My Journey</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Compact Real-Data Journey Summary Strip (No Fabricated Metrics) */}
+          <div className="pt-4 border-t border-[#24242C] flex flex-wrap items-center gap-x-6 gap-y-3 tabular-nums">
+            <div className="flex items-baseline gap-2">
+              <span className="text-[11px] font-mono text-[#71717A]">Journey Day</span>
+              <span className="font-display text-base text-[#FAFAFA]">Day {hero.journeyDay}</span>
+            </div>
+
+            <div className="flex items-baseline gap-2">
+              <span className="text-[11px] font-mono text-[#71717A]">Missions Completed</span>
+              <span className="font-display text-base text-[#FAFAFA]">
+                {hero.totalCompletedMissions.toLocaleString()}
+              </span>
+            </div>
+
+            {hero.focusHoursLabel && (
+              <div className="flex items-baseline gap-2">
+                <span className="text-[11px] font-mono text-[#71717A]">Verified Focus</span>
+                <span className="font-display text-base text-[#FAFAFA]">
+                  {hero.focusHoursLabel}
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-baseline gap-2">
+              <span className="text-[11px] font-mono text-[#71717A]">Standing</span>
+              <span className="font-display text-base text-[#FAFAFA]">
+                Lv. {character.level} · {character.rank}
+              </span>
+            </div>
+          </div>
+
+          {/* Pinned Achievement Showcase (when 1-3 unlocked achievements are pinned) */}
+          {showcaseAchievements.length > 0 && (
+            <div
+              id="overview-achievement-showcase"
+              className="pt-4 border-t border-[#24242C] space-y-2.5"
             >
-              <span>See What You&apos;ve Built</span>
-              <ArrowRight className="w-3.5 h-3.5 text-[#DC2626]" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-[#24242C] text-xs font-mono tabular-nums">
-            <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
-              <span className="text-[10px] text-[#71717A] uppercase block">Days Recorded</span>
-              <span className="text-base text-[#FAFAFA] font-bold">{pace.builtProof.activeDays}</span>
-            </div>
-            <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
-              <span className="text-[10px] text-[#71717A] uppercase block">Peak Consistency</span>
-              <span className="text-base text-[#FAFAFA] font-bold">{pace.builtProof.longestStreak} Days</span>
-            </div>
-            <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
-              <span className="text-[10px] text-[#71717A] uppercase block">Study Logged</span>
-              <span className="text-base text-[#FAFAFA] font-bold">{pace.builtProof.studyHours}h</span>
-            </div>
-            <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
-              <span className="text-[10px] text-[#71717A] uppercase block">Achievements &amp; Memories</span>
-              <span className="text-base text-[#FAFAFA] font-bold">
-                {pace.builtProof.unlockedAchievements + pace.builtProof.memoriesSaved}
-              </span>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 3. Personal Direction + Next Meaningful Step */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Personal Direction */}
-        <div className="lg:col-span-7 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
-                Personal Direction
-              </span>
-              <button
-                type="button"
-                onClick={() => handleOpenJourney('becoming')}
-                className="text-[11px] font-mono text-[#A1A1AA] hover:text-[#FAFAFA] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <span>Who I&apos;m Becoming</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {journey.identity.futureSelfTitle ? (
-              <div className="space-y-2">
-                <h2 className="font-display text-lg text-[#FAFAFA] tracking-tight">
-                  {journey.identity.futureSelfTitle}
-                </h2>
-                {(journey.identity.futureSelfVision || journey.identity.whyIStarted) && (
-                  <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                    {journey.identity.futureSelfVision || journey.identity.whyIStarted}
-                  </p>
-                )}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#71717A]">
+                  <Pin className="w-3.5 h-3.5 text-[#DC2626]" />
+                  <span className="uppercase tracking-[0.14em]">Pinned Showcase</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playSound('click', soundEnabled);
+                    onNavigate('achievements');
+                  }}
+                  className="text-[11px] font-mono text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                >
+                  Open Codex
+                </button>
               </div>
-            ) : (
-              <div className="space-y-2">
-                <h2 className="font-display text-base text-[#FAFAFA]">
-                  Name the person you are becoming
-                </h2>
-                <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                  Define your personal vision, why you started, and the values you want to live by so every daily commitment stays anchored to your own direction.
-                </p>
-              </div>
-            )}
 
-            {journey.identity.personalValues.length > 0 && (
-              <div className="pt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-[#A1A1AA]">
-                <span className="text-[#71717A] uppercase">Values:</span>
-                {journey.identity.personalValues.map((val, idx) => (
-                  <React.Fragment key={val}>
-                    {idx > 0 && <span className="text-[#383844]">·</span>}
-                    <span className="text-[#FAFAFA]">{val}</span>
-                  </React.Fragment>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="pt-4 border-t border-[#24242C] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            {primaryGoal ? (
-              <div className="min-w-0 space-y-0.5">
-                <span className="text-[10px] font-mono text-[#DC2626] uppercase tracking-wider font-semibold flex items-center gap-1">
-                  <Star className="w-3 h-3 fill-[#DC2626]" />
-                  <span>
-                    Primary Goal · {primaryGoal.category}
-                    {activeUserGoals.length > 1 ? ` · +${activeUserGoals.length - 1} Active` : ''}
-                  </span>
-                </span>
-                <p className="text-xs font-semibold text-[#FAFAFA] truncate">
-                  {primaryGoal.text}
-                </p>
-                {primaryGoal.target && (
-                  <p className="text-[11px] text-[#71717A] truncate">
-                    Target: {primaryGoal.target}
-                  </p>
-                )}
-              </div>
-            ) : activeAmbitions.length > 0 ? (
-              <div className="min-w-0">
-                <span className="text-[10px] font-mono text-[#71717A] uppercase tracking-wider block">
-                  Active Ambition
-                </span>
-                <p className="text-xs font-medium text-[#FAFAFA] truncate">
-                  {activeAmbitions[0].title}
-                </p>
-              </div>
-            ) : (
-              <span className="text-xs text-[#71717A]">
-                No active goals configured yet.
-              </span>
-            )}
-            <div className="flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigate('goals');
-                  playSound('click', soundEnabled);
-                }}
-                className="text-xs font-mono text-[#FAFAFA] hover:text-[#DC2626] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-              >
-                <Target className="w-3.5 h-3.5 text-[#DC2626]" />
-                <span>Manage Goals</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenJourney('becoming')}
-                className="text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-              >
-                <span>{journey.identity.futureSelfTitle ? 'Refine' : 'Set Direction'}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Next Meaningful Step */}
-        <div className="lg:col-span-5 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-4">
-          <div className="space-y-2.5">
-            <span className="text-[11px] font-mono text-[#DC2626] uppercase tracking-[0.14em] block font-semibold">
-              Next Meaningful Step
-            </span>
-            <h2 className="font-display text-base text-[#FAFAFA] leading-snug">
-              {nextStep.title}
-            </h2>
-            <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              {nextStep.detail}
-            </p>
-          </div>
-
-          <div className="pt-4 border-t border-[#24242C] flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={handleExecuteNextStep}
-              className="w-full min-h-[44px] px-4 py-2.5 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-mono text-xs font-semibold uppercase tracking-wider rounded-[2px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
-            >
-              <span>{nextStep.actionLabel}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Today's Commitments (Purpose-Connected) + Vitals & Recovery Supplies */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Today's Commitments */}
-        <div className="lg:col-span-8 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-4">
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em] block">
-                  Today&apos;s Commitments
-                </span>
-                <p className="text-xs text-[#A1A1AA] mt-0.5 tabular-nums">
-                  {completedToday} of {totalToday} completed ({questsPct}%) · Connected to your direction
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigate('quests');
-                  playSound('click', soundEnabled);
-                }}
-                className="min-h-[36px] px-3 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <span>All Commitments</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {featuredCommitments.length === 0 ? (
-              <div className="p-5 bg-[#0B0B0E] border border-dashed border-[#24242C] rounded-[2px] text-xs text-[#71717A]">
-                No commitments scheduled for today. Visit Daily Quests to add one aligned with your goals.
-              </div>
-            ) : (
-              <div className="divide-y divide-[#24242C] border border-[#24242C] bg-[#0B0B0E] rounded-[2px]">
-                {featuredCommitments.map((quest) => {
-                  const purpose = deriveMissionPurpose(quest, effectiveState);
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {showcaseAchievements.map((ach) => {
+                  const rarity = getAchievementRarity(ach);
+                  const style = RARITY_META[rarity];
                   return (
                     <button
-                      key={quest.id}
+                      key={`showcase_${ach.id}`}
                       type="button"
-                      disabled={!onToggleQuest || quest.completed}
-                      onClick={() => !quest.completed && onToggleQuest && onToggleQuest(quest.id)}
-                      className={`w-full text-left p-3.5 transition-colors flex items-start justify-between gap-3 ${
-                        quest.completed
-                          ? 'cursor-default'
-                          : 'hover:bg-[#19191F] cursor-pointer disabled:cursor-default'
-                      }`}
+                      onClick={() => {
+                        playSound('click', soundEnabled);
+                        onNavigate('achievements');
+                      }}
+                      className={`relative overflow-hidden text-left bg-[#0B0B0E] hover:bg-[#19191F] border rounded-[2px] px-3.5 py-2.5 transition-colors cursor-pointer ${style.cardBorderUnlocked}`}
                     >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div
-                          className={`mt-0.5 w-4 h-4 rounded-[2px] border flex items-center justify-center shrink-0 transition-colors ${
-                            quest.completed
-                              ? 'border-[#DC2626] bg-[#DC2626]/20 text-[#DC2626]'
-                              : 'border-[#383844] bg-[#08080A]'
-                          }`}
-                        >
-                          {quest.completed && <Check className="w-3 h-3" />}
-                        </div>
-                        <div className="space-y-1 min-w-0">
-                          <div className="text-[10px] font-mono text-[#71717A] uppercase tracking-wider">
-                            Direction · <span className="text-[#A1A1AA]">{purpose.direction}</span>
-                          </div>
-                          <p
-                            className={`text-xs font-medium leading-snug ${
-                              quest.completed ? 'line-through text-[#71717A]' : 'text-[#FAFAFA]'
-                            }`}
-                          >
-                            {purpose.commitment}
-                          </p>
-                          <p className="text-[11px] text-[#71717A] leading-relaxed line-clamp-1">
-                            {purpose.whyItMatters}
-                          </p>
-                        </div>
+                      <div className={`absolute top-0 inset-x-0 h-[2px] ${style.topRuleClass}`} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-xs text-[#FAFAFA] truncate">
+                          {ach.name}
+                        </span>
+                        <Trophy className={`w-3.5 h-3.5 shrink-0 ${rarity === 'Legendary' || rarity === 'Epic' ? 'text-[#DC2626]' : 'text-[#A1A1AA]'}`} />
                       </div>
-
-                      <div className="text-right text-[10px] font-mono shrink-0 tabular-nums text-[#71717A]">
-                        <div className={quest.completed ? 'text-[#71717A]' : 'text-[#FAFAFA]'}>
-                          +{quest.xpReward} XP
-                        </div>
-                        <div>+{quest.coinReward} CR</div>
+                      <div className="flex items-center gap-1.5 text-[10px] font-mono mt-0.5">
+                        <span className={style.accentText}>{rarity}</span>
+                        <span className="text-[#383844]" aria-hidden="true">·</span>
+                        <span className="text-[#71717A]">{ach.category}</span>
                       </div>
                     </button>
                   );
                 })}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
-          <div className="w-full h-1.5 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden">
+          {/* Daily Pace Control Bar — Sustainable, Guilt-Free Contextual Guidance */}
+          <div className="pt-4 border-t border-[#24242C] flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                <span className="text-[#71717A] uppercase tracking-[0.14em]">Daily Pace</span>
+                <span className="text-[#383844]" aria-hidden="true">·</span>
+                <span className="text-[#FAFAFA] font-semibold">{paceDetail.label}</span>
+              </div>
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                {paceDetail.explanation}
+              </p>
+            </div>
+
             <div
-              className="h-full bg-[#DC2626] transition-all duration-300"
-              style={{ width: `${questsPct}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Energy, Progression & Recovery Supplies */}
-        <div className="lg:col-span-4 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-5">
-          <div className="space-y-3.5">
-            <div className="flex items-center justify-between text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
-              <span>Capacity &amp; Growth</span>
-              <span className="text-[#FAFAFA] tabular-nums">LVL {character.level}</span>
-            </div>
-
-            {/* Resilience (HP) */}
-            <div className="space-y-1">
-              <div className="flex justify-between items-center text-[11px] font-mono tabular-nums">
-                <span className="text-[#A1A1AA] flex items-center gap-1.5">
-                  <Heart className="w-3.5 h-3.5 text-[#DC2626]" />
-                  <span>Resilience</span>
-                </span>
-                <span className="text-[#FAFAFA]">{character.hp}/{character.maxHp}</span>
-              </div>
-              <div className="w-full h-1.5 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden">
-                <div className="h-full bg-[#DC2626] transition-all duration-300" style={{ width: `${hpPercent}%` }} />
-              </div>
-            </div>
-
-            {/* Attention Energy (EP) */}
-            <div className="space-y-1">
-              <div className="flex justify-between items-center text-[11px] font-mono tabular-nums">
-                <span className="text-[#A1A1AA] flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 text-[#FAFAFA]" />
-                  <span>Attention Reserve</span>
-                </span>
-                <span className="text-[#FAFAFA]">{character.energy}/{character.maxEnergy}</span>
-              </div>
-              <div className="w-full h-1.5 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden">
-                <div className="h-full bg-[#FAFAFA] transition-all duration-300" style={{ width: `${energyPercent}%` }} />
-              </div>
-            </div>
-
-            {/* Level XP */}
-            <div className="space-y-1">
-              <div className="flex justify-between items-center text-[11px] font-mono tabular-nums">
-                <span className="text-[#A1A1AA]">Level Progress</span>
-                <span className="text-[#FAFAFA]">
-                  {(character.xp ?? 0).toLocaleString()}/{(character.xpNeeded ?? 100).toLocaleString()} XP
-                </span>
-              </div>
-              <div className="w-full h-1.5 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden">
-                <div className="h-full bg-[#A1A1AA] transition-all duration-300" style={{ width: `${xpPercent}%` }} />
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2.5 pt-4 border-t border-[#24242C]">
-            <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em] block">
-              Recovery Supplies
-            </span>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={!hpPotion || hpPotion.quantity <= 0 || character.hp >= character.maxHp}
-                onClick={() => onConsumeItem('potion_hp')}
-                className="min-h-[44px] flex flex-col items-center justify-center p-2.5 bg-[#0B0B0E] hover:bg-[#19191F] disabled:opacity-35 border border-[#24242C] hover:border-[#DC2626]/50 rounded-[2px] cursor-pointer text-[#FAFAFA] transition-colors gap-1"
-              >
-                <HeartPulse className="w-4 h-4 text-[#DC2626]" />
-                <span className="text-xs font-medium">Restore HP</span>
-                <span className="text-[10px] font-mono text-[#71717A] tabular-nums">
-                  Qty {hpPotion?.quantity || 0}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!energyDrink || energyDrink.quantity <= 0 || character.energy >= character.maxEnergy}
-                onClick={() => onConsumeItem('energy_drink')}
-                className="min-h-[44px] flex flex-col items-center justify-center p-2.5 bg-[#0B0B0E] hover:bg-[#19191F] disabled:opacity-35 border border-[#24242C] hover:border-[#383844] rounded-[2px] cursor-pointer text-[#FAFAFA] transition-colors gap-1"
-              >
-                <Zap className="w-4 h-4 text-[#FAFAFA]" />
-                <span className="text-xs font-medium">Recharge EP</span>
-                <span className="text-[10px] font-mono text-[#71717A] tabular-nums">
-                  Qty {energyDrink?.quantity || 0}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 5. Journey Progress (Customizable Categories + Mission Tracks) */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.16em] block">
-              Journey Progress
-            </span>
-            <p className="text-xs text-[#A1A1AA] mt-0.5">
-              Honest growth from your real recorded logs — choose the areas you want to see here.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowCustomizeCategories((prev) => !prev);
-                playSound('click', soundEnabled);
-              }}
-              className="min-h-[36px] px-3 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] flex items-center gap-1.5 cursor-pointer transition-colors"
+              role="group"
+              aria-label="Select today's pace"
+              className="grid grid-cols-2 sm:inline-grid sm:grid-cols-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-1 gap-1 shrink-0"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{showCustomizeCategories ? 'Done' : 'Customize View'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenJourney('grown')}
-              className="min-h-[36px] px-3 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              <span>Full Growth View</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {showCustomizeCategories && (
-          <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-4 space-y-2.5">
-            <div className="text-[11px] font-mono text-[#71717A] uppercase tracking-wider">
-              Select Dashboard Progress Areas
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(CATEGORY_LABELS) as DashboardProgressCategory[]).map((catId) => {
-                const isSelected = visibleCategoryIds.includes(catId);
+              {PACE_MODES.map((mode) => {
+                const active = pace.todayMode === mode;
+                const info = PACE_MODE_DESCRIPTIONS[mode];
                 return (
                   <button
-                    key={catId}
+                    key={mode}
                     type="button"
-                    onClick={() => handleToggleDashboardCategory(catId)}
-                    className={`px-3 py-1.5 text-xs font-mono rounded-[2px] border cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA] font-semibold'
-                        : 'bg-[#121216] border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA]'
+                    aria-pressed={active}
+                    onClick={() => handleSelectDayMode(mode)}
+                    className={`min-h-[36px] px-3 py-1.5 text-[11px] font-mono rounded-[2px] cursor-pointer transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#DC2626] text-[#FAFAFA] font-semibold'
+                        : 'text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#19191F]'
                     }`}
                   >
-                    {CATEGORY_LABELS[catId]}
+                    {info.label}
                   </button>
                 );
               })}
             </div>
           </div>
-        )}
+        </section>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {visibleGrowthSummaries.map((metric) => (
-            <div
-              key={metric.id}
-              className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 flex flex-col justify-between gap-3"
-            >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-mono text-[#FAFAFA] uppercase tracking-wider font-semibold">
-                    {metric.title}
-                  </span>
-                  <span className="text-[10px] font-mono text-[#A1A1AA] tabular-nums">
-                    {metric.deltaLabel}
-                  </span>
-                </div>
-
-                {metric.hasData ? (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] font-mono text-[#71717A] tabular-nums">
-                      <span>Started: {metric.startLabel}</span>
-                      <span className="text-[#FAFAFA] font-semibold">Now: {metric.currentLabel}</span>
-                    </div>
-                    <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                      {metric.evidenceSummary}
-                    </p>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[#71717A] leading-relaxed">
-                    {metric.evidenceSummary}
-                  </p>
-                )}
+        {/* Conditional Gentle Support / Welcome Back Panel */}
+        {pace.needsGentleSupport && (
+          <section
+            id="gentle-support-panel"
+            className="bg-[#121216] border border-[#383844] rounded-[2px] p-5 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-mono text-[#A1A1AA] block">
+                  {pace.todayMode !== 'active'
+                    ? paceMeta.label
+                    : pace.isReturningAfterAbsence
+                      ? `Welcome Back · ${pace.daysSinceLastActive} Days Since Your Last Entry`
+                      : paceMeta.label}
+                </span>
+                <h2 className="font-display text-base text-[#FAFAFA]">
+                  Everything you have built is still here.
+                </h2>
+                <p className="text-xs text-[#A1A1AA] leading-relaxed max-w-2xl">
+                  {pace.todayMode === 'difficult'
+                    ? 'A hard day is not a setback to who you are becoming. You do not need to finish everything today — protecting your peace or taking one small step is enough.'
+                    : pace.todayMode === 'rest'
+                      ? 'Rest days sustain long-term discipline. Take today to recover without guilt — your history and achievements stay intact.'
+                      : pace.todayMode === 'paused_goals'
+                        ? 'Your paused goals are waiting quietly without penalty. Resume them whenever life has room again.'
+                        : 'Stepping away does not erase your work. Your past milestones, logs, and memories remain permanently yours. Start with one small step whenever you are ready.'}
+                </p>
               </div>
 
               <button
                 type="button"
-                onClick={() => {
-                  if (metric.actionTab === 'journey') {
-                    handleOpenJourney('becoming');
-                  } else {
-                    onNavigate(metric.actionTab);
-                    playSound('click', soundEnabled);
-                  }
-                }}
-                className="text-[11px] font-mono text-[#A1A1AA] hover:text-[#FAFAFA] uppercase tracking-wider flex items-center justify-between pt-2 border-t border-[#24242C] cursor-pointer transition-colors"
+                onClick={() => handleOpenJourney('built')}
+                className="min-h-[40px] px-4 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center gap-2 cursor-pointer transition-colors shrink-0 self-start whitespace-nowrap"
               >
-                <span>{metric.actionLabel}</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+                <span>See What You&apos;ve Built</span>
+                <ArrowRight className="w-3.5 h-3.5 text-[#DC2626]" />
               </button>
             </div>
-          ))}
-        </div>
 
-        {/* Mission Tracks (with Pause/Resume without erasing progress) */}
-        <div className="pt-2 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3">
-              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.16em]">
-                Active Mission Tracks
-              </span>
-              <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
-                {missions.filter((m) => !journey.pausedMissionIds.includes(m.id)).length} Active ·{' '}
-                {missions.filter((m) => journey.pausedMissionIds.includes(m.id)).length} Paused
-              </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-[#24242C] text-xs font-mono tabular-nums">
+              <div>
+                <span className="text-[11px] text-[#71717A] block">Active Days</span>
+                <span className="text-base text-[#FAFAFA] font-bold">{hero.activeDaysCount}</span>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#71717A] block">Peak Consistency</span>
+                <span className="text-base text-[#FAFAFA] font-bold">{pace.builtProof.longestStreak} Days</span>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#71717A] block">Missions Completed</span>
+                <span className="text-base text-[#FAFAFA] font-bold">{hero.totalCompletedMissions}</span>
+              </div>
+              <div>
+                <span className="text-[11px] text-[#71717A] block">Achievements &amp; Memories</span>
+                <span className="text-base text-[#FAFAFA] font-bold">
+                  {pace.builtProof.unlockedAchievements + pace.builtProof.memoriesSaved}
+                </span>
+              </div>
             </div>
+          </section>
+        )}
+      </div>
+
+      {/* =====================================================================
+          ROW 2 LEFT (Desktop: 7 cols · Mobile: #2) — YOUR BECOMING
+         ===================================================================== */}
+      <section
+        id="overview-your-becoming"
+        aria-labelledby="your-becoming-heading"
+        className="order-2 lg:order-2 lg:col-span-7 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-5"
+      >
+        <div className="space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] font-mono text-[#71717A]">
+              <span className="uppercase tracking-[0.14em] text-[#DC2626] font-semibold">
+                Your Becoming
+              </span>
+              <span className="text-[#383844]" aria-hidden="true">·</span>
+              <span>Personal Direction</span>
+            </div>
+
             <button
               type="button"
-              onClick={() => {
-                onNavigate('goals');
-                playSound('click', soundEnabled);
-              }}
-              className="min-h-[34px] px-3 py-1 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] flex items-center gap-1.5 cursor-pointer transition-colors"
+              onClick={() => handleOpenJourney('becoming')}
+              className="text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <Target className="w-3.5 h-3.5 text-[#DC2626]" />
-              <span>Manage Goals</span>
+              <span>Edit Identity</span>
+              <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {missions.map((m) => {
-              const Icon = getMissionIcon(m);
-              const missionXpPct = Math.min(100, Math.round((m.xp / Math.max(1, m.xpNeeded)) * 100));
-              const isPaused = journey.pausedMissionIds.includes(m.id);
-
-              return (
-                <div
-                  key={m.id}
-                  className={`bg-[#121216] border rounded-[2px] p-5 flex flex-col justify-between transition-colors ${
-                    isPaused
-                      ? 'border-[#24242C] opacity-75'
-                      : 'border-[#24242C] hover:border-[#383844]'
-                  }`}
+          {hasConfiguredIdentity ? (
+            <div className="space-y-3">
+              {journey.identity.futureSelfTitle && (
+                <h2
+                  id="your-becoming-heading"
+                  className="font-display text-lg sm:text-xl text-[#FAFAFA] tracking-tight leading-snug"
                 >
-                  <div className="space-y-3.5">
-                    <div className="flex justify-between items-start gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-[2px] border border-[#24242C] bg-[#0B0B0E] text-[#FAFAFA] flex items-center justify-center shrink-0">
-                          <Icon className="w-4.5 h-4.5" />
-                        </div>
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="flex items-center gap-2 text-[10px] font-mono text-[#71717A] uppercase tracking-wider tabular-nums">
-                            <span>Level {m.level}</span>
-                            <span className="text-[#383844]">·</span>
-                            <span className="text-[#A1A1AA]">{m.rank.split(' ')[0]}</span>
-                            {isPaused && (
-                              <>
-                                <span className="text-[#383844]">·</span>
-                                <span className="text-[#FAFAFA]">Paused</span>
-                              </>
-                            )}
-                          </div>
-                          <h3 className="text-sm font-semibold text-[#FAFAFA] tracking-tight truncate">
+                  {journey.identity.futureSelfTitle}
+                </h2>
+              )}
+
+              {(journey.identity.futureSelfVision || journey.identity.whyIStarted) && (
+                <p className="text-xs sm:text-sm text-[#A1A1AA] leading-relaxed">
+                  {journey.identity.futureSelfVision || journey.identity.whyIStarted}
+                </p>
+              )}
+
+              {journey.identity.futureSelfVision && journey.identity.whyIStarted && (
+                <p className="text-xs text-[#71717A] leading-relaxed">
+                  <span className="font-mono text-[#A1A1AA]">Why I started:</span>{' '}
+                  {journey.identity.whyIStarted}
+                </p>
+              )}
+
+              {journey.identity.personalValues.length > 0 && (
+                <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono text-[#A1A1AA]">
+                  <span className="text-[#71717A]">Values:</span>
+                  {journey.identity.personalValues.map((val, idx) => (
+                    <React.Fragment key={val}>
+                      {idx > 0 && <span className="text-[#383844]" aria-hidden="true">·</span>}
+                      <span className="text-[#FAFAFA]">{val}</span>
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5 py-1">
+              <h2
+                id="your-becoming-heading"
+                className="font-display text-lg text-[#FAFAFA] tracking-tight"
+              >
+                Who are you building?
+              </h2>
+              <p className="text-xs sm:text-sm text-[#A1A1AA] leading-relaxed max-w-xl">
+                Define the person you want to become, the values you want to live by and the reason behind your journey.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleOpenJourney('becoming')}
+                className="inline-flex items-center gap-1.5 text-xs font-mono text-[#DC2626] hover:text-[#FAFAFA] cursor-pointer transition-colors pt-1"
+              >
+                <span>Define Your Identity</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Primary Active Goal & Goal Management Footer */}
+        <div className="pt-4 border-t border-[#24242C] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          {primaryGoal ? (
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-[#DC2626] font-semibold">
+                <Star className="w-3 h-3 fill-[#DC2626] shrink-0" />
+                <span>Primary Goal</span>
+                <span className="text-[#383844]" aria-hidden="true">·</span>
+                <span className="text-[#A1A1AA] font-normal">{primaryGoal.category}</span>
+                {activeUserGoals.length > 1 && (
+                  <>
+                    <span className="text-[#383844]" aria-hidden="true">·</span>
+                    <span className="text-[#71717A] font-normal tabular-nums">
+                      +{activeUserGoals.length - 1} active
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="text-sm font-semibold text-[#FAFAFA] break-words">
+                {primaryGoal.text}
+              </p>
+              {primaryGoal.target && (
+                <p className="text-xs text-[#71717A] truncate">
+                  Target: {primaryGoal.target}
+                </p>
+              )}
+            </div>
+          ) : activeAmbitions.length > 0 ? (
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-[11px] font-mono text-[#71717A] block">Active Direction</span>
+              <p className="text-sm font-medium text-[#FAFAFA] truncate">
+                {activeAmbitions[0].title}
+              </p>
+            </div>
+          ) : (
+            <div className="min-w-0 space-y-0.5">
+              <span className="text-[11px] font-mono text-[#71717A] block">Active Direction</span>
+              <p className="text-xs text-[#A1A1AA]">
+                Add a personal goal to anchor your daily commitments.
+              </p>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              handlePlayClick();
+              onNavigate('goals');
+            }}
+            className="min-h-[38px] px-3.5 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 self-start sm:self-end whitespace-nowrap"
+          >
+            <Target className="w-3.5 h-3.5 text-[#DC2626]" />
+            <span>Manage Goals</span>
+          </button>
+        </div>
+      </section>
+
+      {/* =====================================================================
+          ROW 2 RIGHT (Desktop: 5 cols · Mobile: #3) — NEXT MEANINGFUL STEP
+         ===================================================================== */}
+      <section
+        id="overview-next-step"
+        aria-labelledby="next-step-heading"
+        className="order-3 lg:order-3 lg:col-span-5 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-5"
+      >
+        <div className="space-y-3">
+          <span className="text-[11px] font-mono text-[#DC2626] uppercase tracking-[0.14em] block font-semibold">
+            Next Meaningful Step
+          </span>
+          <h2
+            id="next-step-heading"
+            className="font-display text-lg text-[#FAFAFA] leading-snug"
+          >
+            {nextStep.title}
+          </h2>
+          <p className="text-xs sm:text-sm text-[#A1A1AA] leading-relaxed">
+            {nextStep.detail}
+          </p>
+        </div>
+
+        <div className="pt-4 border-t border-[#24242C] space-y-2.5">
+          <button
+            type="button"
+            onClick={handleExecuteNextStep}
+            className="w-full min-h-[44px] px-4 py-2.5 bg-[#DC2626] hover:bg-[#B91C1C] text-[#FAFAFA] font-mono text-xs font-semibold uppercase tracking-wider rounded-[2px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <span>{nextStep.actionLabel}</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              handlePlayClick();
+              onNavigate('focus');
+            }}
+            className="w-full min-h-[38px] px-3 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <span>Open Focus Command Center</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </section>
+
+      {/* =====================================================================
+          ROW 3 LEFT (Desktop: 7 cols · Mobile: #5) — YOUR JOURNEY SO FAR
+         ===================================================================== */}
+      <div className="order-5 lg:order-4 lg:col-span-7 flex flex-col">
+        <JourneyProgressSection
+          evidence={evidence}
+          periodDays={activityPeriodDays}
+          onChangePeriod={setActivityPeriodDays}
+          visibleGrowthSummaries={visibleGrowthSummaries}
+          visibleCategoryIds={visibleCategoryIds}
+          onToggleDashboardCategory={handleToggleDashboardCategory}
+          onNavigateAnalytics={() => onNavigate('analytics')}
+          onOpenGrowthJourney={() => handleOpenJourney('grown')}
+          onNavigateCategoryTab={(tab) => {
+            if (tab === 'journey') handleOpenJourney('becoming');
+            else onNavigate(tab);
+          }}
+          soundEnabled={soundEnabled}
+          onPlayClick={handlePlayClick}
+        />
+      </div>
+
+      {/* =====================================================================
+          ROW 3 RIGHT (Desktop: 5 cols · Mobile: #7) — CAPACITY & GROWTH + RECOVERY
+         ===================================================================== */}
+      <div className="order-7 lg:order-5 lg:col-span-5 flex flex-col">
+        <CapacityGrowthPanel
+          character={character}
+          capacity={capacity}
+          inventory={inventory}
+          onConsumeItem={onConsumeItem}
+          onNavigateStats={() => onNavigate('stats')}
+          onPlayClick={handlePlayClick}
+        />
+      </div>
+
+      {/* =====================================================================
+          ROW 4 LEFT (Desktop: 7 cols · Mobile: #4) — TODAY'S COMMITMENTS
+         ===================================================================== */}
+      <div className="order-4 lg:order-6 lg:col-span-7 flex flex-col">
+        <TodaysCommitmentsSection
+          featuredQuests={todayCommitments.featured}
+          activeCount={todayCommitments.activeCount}
+          completedCount={todayCommitments.completedCount}
+          totalCount={todayCommitments.totalCount}
+          completionPercent={todayCommitments.completionPercent}
+          effectiveState={effectiveState}
+          onToggleQuest={onToggleQuest}
+          onViewAllCommitments={() => onNavigate('quests')}
+          onPlayClick={handlePlayClick}
+        />
+      </div>
+
+      {/* =====================================================================
+          ROW 4 RIGHT (Desktop: 5 cols · Mobile: #8) — MISSION TRACKS & REFLECTION
+         ===================================================================== */}
+      <div className="order-8 lg:order-7 lg:col-span-5 flex flex-col gap-5">
+        {/* Compact Mission Tracks */}
+        <section
+          aria-label="Mission Tracks"
+          className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 space-y-3.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em] block">
+                Mission Tracks
+              </span>
+              <span className="text-xs text-[#A1A1AA] tabular-nums">
+                {missions.filter((m) => isMissionActiveForGoals(m, character.goals, journey.pausedMissionIds)).length} active tracks
+              </span>
+            </div>
+            {sortedMissions.length > 3 && (
+              <button
+                type="button"
+                onClick={() => {
+                  handlePlayClick();
+                  setShowAllMissions((prev) => !prev);
+                }}
+                className="text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer transition-colors"
+              >
+                {showAllMissions ? 'Show Fewer' : `All (${sortedMissions.length})`}
+              </button>
+            )}
+          </div>
+
+          {displayedMissions.length === 0 ? (
+            <p className="text-xs text-[#71717A]">
+              Add a goal in Manage Goals to build a dedicated progression track.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#24242C] border-t border-[#24242C]">
+              {displayedMissions.map((m) => {
+                const Icon = getMissionIcon(m);
+                const missionXpPct = Math.min(100, Math.round((m.xp / Math.max(1, m.xpNeeded)) * 100));
+                const isPaused = journey.pausedMissionIds.includes(m.id);
+
+                return (
+                  <div
+                    key={m.id}
+                    className={`py-3 space-y-2 ${isPaused ? 'opacity-70' : ''}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handlePlayClick();
+                          setSelectedMission(m);
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group flex-1"
+                      >
+                        <Icon className="w-4 h-4 text-[#A1A1AA] group-hover:text-[#FAFAFA] shrink-0" />
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold text-[#FAFAFA] group-hover:text-[#DC2626] transition-colors block truncate">
                             {m.name}
-                          </h3>
+                          </span>
+                          <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
+                            Lv.{m.level} · {m.xp}/{m.xpNeeded} XP{isPaused ? ' · Paused' : ''}
+                          </span>
                         </div>
-                      </div>
+                      </button>
 
                       <button
                         type="button"
                         onClick={() => handleTogglePauseMission(m.id)}
                         title={isPaused ? 'Resume Track' : 'Pause Track Without Losing Progress'}
-                        className="px-2.5 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-[10px] uppercase tracking-wider rounded-[2px] flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                        className="min-h-[32px] px-2.5 py-1 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-[10px] rounded-[2px] flex items-center gap-1 cursor-pointer transition-colors shrink-0"
                       >
                         {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
                         <span>{isPaused ? 'Resume' : 'Pause'}</span>
                       </button>
                     </div>
 
-                    <p className="text-xs text-[#A1A1AA] line-clamp-2 leading-relaxed">
-                      {m.originalGoal || m.description}
-                    </p>
-
-                    <div className="space-y-1.5">
-                      <div className="flex justify-between text-[11px] font-mono tabular-nums">
-                        <span className="text-[#71717A] uppercase tracking-wider">Track Progress</span>
-                        <span className="text-[#FAFAFA]">
-                          {m.xp} / {m.xpNeeded} XP ({missionXpPct}%)
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden">
-                        <div
-                          className={`h-full transition-all duration-300 ${isPaused ? 'bg-[#71717A]' : 'bg-[#DC2626]'}`}
-                          style={{ width: `${missionXpPct}%` }}
-                        />
-                      </div>
+                    <div className="w-full h-1 bg-[#08080A] border border-[#24242C] rounded-[1px] overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-300 ${isPaused ? 'bg-[#71717A]' : 'bg-[#DC2626]'}`}
+                        style={{ width: `${missionXpPct}%` }}
+                      />
                     </div>
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedMission(m);
-                      playSound('click', soundEnabled);
-                    }}
-                    className="mt-4 w-full min-h-[42px] py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-xs uppercase tracking-wider rounded-[2px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <span>Manage Track</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-[#A1A1AA]" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* 6. Personal Highlights & Optional Daily Reflection */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Personal Highlights */}
-        <div className="lg:col-span-7 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
-                Personal Highlights
-              </span>
-              <button
-                type="button"
-                onClick={() => handleOpenJourney('built')}
-                className="text-[11px] font-mono text-[#A1A1AA] hover:text-[#FAFAFA] uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors"
-              >
-                <span>Open Archive</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+                );
+              })}
             </div>
-
-            {recentHighlights.length === 0 && !recentMemory && recentAchievements.length === 0 ? (
-              <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] space-y-2">
-                <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                  Your real accomplishments, saved moments, and achievements will gather here as you build your life story.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleOpenJourney('moments')}
-                  className="text-xs font-mono text-[#DC2626] hover:text-[#FAFAFA] uppercase tracking-wider cursor-pointer transition-colors"
-                >
-                  Save Your First Moment →
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-[#24242C] border border-[#24242C] bg-[#0B0B0E] rounded-[2px]">
-                {recentMemory && (
-                  <div className="px-3.5 py-3 flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Bookmark className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-mono text-[#71717A] uppercase">
-                          Saved Moment · {recentMemory.date}
-                        </div>
-                        <p className="text-xs font-semibold text-[#FAFAFA] truncate">
-                          {recentMemory.title}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenJourney('moments')}
-                      className="text-[10px] font-mono text-[#A1A1AA] hover:text-[#FAFAFA] uppercase shrink-0 cursor-pointer"
-                    >
-                      Read
-                    </button>
-                  </div>
-                )}
-
-                {recentHighlights.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-3.5 py-3 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {item.highlighted ? (
-                        <Star className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
-                      ) : (
-                        <Trophy className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-medium text-[#FAFAFA] truncate">{item.title}</p>
-                        <span className="text-[10px] font-mono text-[#71717A] uppercase">
-                          {item.sourceLabel}
-                          {item.date ? ` · ${item.date}` : ''}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-2 pt-3 border-t border-[#24242C]">
-            <button
-              type="button"
-              onClick={() => {
-                onNavigate('legacy-tree');
-                playSound('click', soundEnabled);
-              }}
-              className="flex-1 min-h-[40px] px-3 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] rounded-[2px] text-[11px] font-mono uppercase tracking-wider cursor-pointer transition-colors flex items-center justify-center gap-1.5"
-            >
-              <TreePine className="w-3.5 h-3.5 text-[#DC2626]" />
-              <span>Legacy Tree</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onNavigate('achievements');
-                playSound('click', soundEnabled);
-              }}
-              className="flex-1 min-h-[40px] px-3 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] rounded-[2px] text-[11px] font-mono uppercase tracking-wider cursor-pointer transition-colors flex items-center justify-center gap-1.5"
-            >
-              <Trophy className="w-3.5 h-3.5 text-[#A1A1AA]" />
-              <span>All Achievements</span>
-            </button>
-          </div>
-        </div>
+          )}
+        </section>
 
         {/* Optional Daily Reflection */}
-        <div className="lg:col-span-5 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
+        <section
+          aria-label="Optional Daily Reflection"
+          className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 flex flex-col justify-between gap-4 flex-1"
+        >
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em]">
                 Optional Daily Reflection
               </span>
-              <span className="text-[10px] font-mono text-[#71717A] flex items-center gap-1">
+              <span className="text-[11px] font-mono text-[#71717A] flex items-center gap-1">
                 <Lock className="w-3 h-3" />
                 Private
               </span>
             </div>
 
             {todayReflection ? (
-              <div className="space-y-2 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3.5">
-                <div className="text-[10px] font-mono text-[#A1A1AA] uppercase">
-                  Recorded Today · {todayStr}
-                </div>
+              <div className="space-y-1.5 pt-1 text-xs">
                 {todayReflection.proudOf && (
-                  <p className="text-xs text-[#FAFAFA] leading-relaxed">
-                    <span className="text-[#71717A] font-mono uppercase text-[10px] mr-1.5">Proud of:</span>
+                  <p className="text-[#FAFAFA] leading-relaxed">
+                    <span className="text-[#71717A] font-mono text-[11px] mr-1.5">Proud of:</span>
                     {todayReflection.proudOf}
                   </p>
                 )}
                 {todayReflection.gratefulFor && (
-                  <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                    <span className="text-[#71717A] font-mono uppercase text-[10px] mr-1.5">Grateful for:</span>
+                  <p className="text-[#A1A1AA] leading-relaxed">
+                    <span className="text-[#71717A] font-mono text-[11px] mr-1.5">Grateful for:</span>
                     {todayReflection.gratefulFor}
                   </p>
                 )}
                 {!todayReflection.proudOf && !todayReflection.gratefulFor && (
-                  <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                  <p className="text-[#A1A1AA] leading-relaxed">
                     {todayReflection.learned || todayReflection.whatWasDifficult || todayReflection.tomorrowIntention}
                   </p>
                 )}
               </div>
             ) : reflectionDismissedToday ? (
               <p className="text-xs text-[#71717A] leading-relaxed">
-                Skipped for today — no penalty. You can still open a quiet reflection anytime you want.
+                Skipped for today with zero penalty. Open a quiet note anytime you want.
               </p>
             ) : (
               <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                A brief, private space to note something you are grateful for, proud of, or learned today. Completely optional — skip anytime with zero penalty.
+                Note something you are proud of, grateful for, or learned today. Completely optional — skip anytime without penalty.
               </p>
             )}
           </div>
@@ -1243,10 +1069,10 @@ export default function Dashboard({
             <button
               type="button"
               onClick={() => {
+                handlePlayClick();
                 setIsReflectionModalOpen(true);
-                playSound('click', soundEnabled);
               }}
-              className="flex-1 min-h-[42px] px-4 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#383844] hover:border-[#DC2626] text-[#FAFAFA] font-mono text-xs uppercase tracking-wider rounded-[2px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              className="flex-1 min-h-[40px] px-3.5 py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#383844] hover:border-[#DC2626] text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
               <PenLine className="w-3.5 h-3.5 text-[#DC2626]" />
               <span>{todayReflection ? 'Edit Today’s Note' : 'Write Reflection'}</span>
@@ -1255,65 +1081,49 @@ export default function Dashboard({
               <button
                 type="button"
                 onClick={handleSkipReflectionToday}
-                className="min-h-[42px] px-3.5 py-2 bg-transparent hover:bg-[#19191F] border border-[#24242C] text-[#71717A] hover:text-[#FAFAFA] font-mono text-[11px] uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors"
+                className="min-h-[40px] px-3 py-2 bg-transparent hover:bg-[#19191F] border border-[#24242C] text-[#71717A] hover:text-[#FAFAFA] font-mono text-xs rounded-[2px] cursor-pointer transition-colors whitespace-nowrap"
               >
                 Skip Today
               </button>
             )}
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
 
-      {/* 7. Consistency & Guilds Access Strip (Preserved Existing Features) */}
-      <section className="grid grid-cols-1 md:grid-cols-12 gap-5">
-        <div className="md:col-span-4 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="p-3 bg-[#0B0B0E] border border-[#24242C] text-[#DC2626] rounded-[2px] shrink-0">
-              <Flame className="w-5 h-5" />
-            </div>
-            <div className="tabular-nums">
-              <span className="text-[10px] font-mono text-[#71717A] uppercase tracking-[0.14em] block">
+      {/* =====================================================================
+          ROW 5 LEFT (Desktop: 8 cols · Mobile: #6) — MOMENTS THAT MATTER
+         ===================================================================== */}
+      <div className="order-6 lg:order-8 lg:col-span-8 flex flex-col">
+        <MomentsThatMatterSection
+          moments={moments}
+          onOpenAchievements={() => onNavigate('achievements')}
+          onOpenJourneyArchive={() => handleOpenJourney('built')}
+          onOpenMomentsTab={() => handleOpenJourney('moments')}
+          onOpenLegacyTree={() => onNavigate('legacy-tree')}
+          onPlayClick={handlePlayClick}
+        />
+      </div>
+
+      {/* =====================================================================
+          ROW 5 RIGHT (Desktop: 4 cols · Mobile: #9) — CONSISTENCY & GUILDS
+         ===================================================================== */}
+      <aside
+        aria-label="Consistency and Community"
+        className="order-9 lg:order-9 lg:col-span-4 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 flex flex-col justify-between gap-5"
+      >
+        {/* Consistency Rhythm */}
+        <div className="space-y-3">
+          <div className="flex items-start gap-3">
+            <Flame className="w-5 h-5 text-[#DC2626] shrink-0 mt-0.5" />
+            <div className="space-y-1 tabular-nums">
+              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em] block">
                 Consistency Rhythm
               </span>
-              <span className="font-display text-lg text-[#FAFAFA] block">
-                {streak?.currentStreak ?? 0} Days Current
-              </span>
-              <span className="text-[11px] font-mono text-[#71717A]">
-                Peak preserved: {streak?.longestStreak ?? 0} days
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate('calendar');
-              playSound('click', soundEnabled);
-            }}
-            className="w-full min-h-[40px] py-2 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] rounded-[2px] text-xs font-mono uppercase tracking-wider cursor-pointer transition-colors flex items-center justify-center gap-1.5"
-          >
-            <span>Consistency Ledger</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="md:col-span-8 bg-[#121216] border border-[#24242C] rounded-[2px] p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="p-3 bg-[#0B0B0E] border border-[#24242C] text-[#DC2626] rounded-[2px] shrink-0">
-              <Shield className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-mono text-[#DC2626] uppercase tracking-[0.14em] font-semibold">
-                  Collective Sector
-                </span>
-                <span className="text-[#383844]">/</span>
-                <span className="text-sm font-semibold text-[#FAFAFA] tracking-tight">
-                  Guilds &amp; Weekly Operations
-                </span>
-              </div>
-              <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                Build alongside disciplined peers, contribute verified missions, and share collective accountability — while your personal reflections remain strictly private.
+              <p className="font-display text-lg text-[#FAFAFA]">
+                {streak?.currentStreak ?? 0} {(streak?.currentStreak ?? 0) === 1 ? 'Day' : 'Days'} Current
+              </p>
+              <p className="text-xs text-[#A1A1AA]">
+                Longest preserved: {streak?.longestStreak ?? 0} {(streak?.longestStreak ?? 0) === 1 ? 'day' : 'days'}
               </p>
             </div>
           </div>
@@ -1321,16 +1131,43 @@ export default function Dashboard({
           <button
             type="button"
             onClick={() => {
-              onNavigate('guilds');
-              playSound('click', soundEnabled);
+              handlePlayClick();
+              onNavigate('calendar');
             }}
-            className="min-h-[44px] px-5 py-2.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#383844] hover:border-[#DC2626] text-[#FAFAFA] font-mono text-xs font-semibold uppercase tracking-wider rounded-[2px] cursor-pointer transition-colors flex items-center gap-2 shrink-0 self-stretch sm:self-auto justify-center"
+            className="w-full min-h-[38px] px-3 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#24242C] hover:border-[#383844] text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center justify-between cursor-pointer transition-colors"
+          >
+            <span>Consistency Ledger</span>
+            <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA]" />
+          </button>
+        </div>
+
+        {/* Collective Guilds Access */}
+        <div className="pt-4 border-t border-[#24242C] space-y-3">
+          <div className="flex items-start gap-3">
+            <Shield className="w-5 h-5 text-[#A1A1AA] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <span className="text-[11px] font-mono text-[#71717A] uppercase tracking-[0.14em] block">
+                Guilds &amp; Accountability
+              </span>
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                Build alongside disciplined peers while keeping personal reflections strictly private.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              handlePlayClick();
+              onNavigate('guilds');
+            }}
+            className="w-full min-h-[38px] px-3 py-1.5 bg-[#0B0B0E] hover:bg-[#19191F] border border-[#383844] hover:border-[#DC2626] text-[#FAFAFA] font-mono text-xs rounded-[2px] flex items-center justify-between cursor-pointer transition-colors"
           >
             <span>Open Guild Hub</span>
             <ArrowRight className="w-3.5 h-3.5 text-[#DC2626]" />
           </button>
         </div>
-      </section>
+      </aside>
 
       {selectedMission && (
         <MissionDashboardModal

@@ -171,9 +171,17 @@ export function runThemeTypographyTests(): void {
     );
   }
 
-  // 3. Verify locally bundled @fontsource font files exist and are imported in main.tsx
+  // 3. Verify locally bundled @fontsource font files exist and are loaded via main.tsx -> themeFonts.css
   {
     const mainTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf-8');
+    const themeFontsCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/styles/themeFonts.css'),
+      'utf-8'
+    );
+    assert(
+      mainTsx.includes('./styles/themeFonts.css'),
+      'src/main.tsx must load ./styles/themeFonts.css'
+    );
     const requiredPackages = [
       'barlow-condensed',
       'inter',
@@ -184,15 +192,15 @@ export function runThemeTypographyTests(): void {
     ];
     for (const pkg of requiredPackages) {
       assert(
-        mainTsx.includes(`@fontsource/${pkg}/`),
-        `src/main.tsx must import @fontsource/${pkg}`
+        themeFontsCss.includes(`@fontsource/${pkg}/`),
+        `src/styles/themeFonts.css must import @fontsource/${pkg}`
       );
       const filesDir = path.resolve(process.cwd(), 'node_modules', '@fontsource', pkg, 'files');
       assert(fs.existsSync(filesDir), `@fontsource/${pkg}/files directory must exist`);
       const woff2Count = fs.readdirSync(filesDir).filter((f) => f.endsWith('.woff2')).length;
       assert(woff2Count > 0, `@fontsource/${pkg} must provide actual .woff2 font binaries`);
     }
-    results.push('PASS: All 6 local @fontsource packages have real .woff2 binaries and are imported in main.tsx');
+    results.push('PASS: All 6 local @fontsource packages have real .woff2 binaries and are loaded via main.tsx -> themeFonts.css');
   }
 
   // 4. Verify CSS scoping covers headings, body, forms, navigation, technical data & SVG labels

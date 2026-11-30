@@ -46,6 +46,12 @@
 }
 
 /* Global Base */
+*,
+*::before,
+*::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
 html,
 body {
   background-color: var(--theme-bg-primary, #060608);
@@ -53,6 +59,27 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior: none;
+  touch-action: pan-x pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.allow-select {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+button,
+a,
+[role="button"],
+[role="tab"] {
+  touch-action: manipulation;
 }
 
 /* -------------------------------------------------------------
@@ -1058,6 +1085,756 @@ input[type="range"]::-moz-range-thumb {
   animation: quest-disclosure-reveal 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes journey-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-journey-enter {
+  animation: journey-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes legacy-leaf-grow {
+  0% {
+    opacity: 0;
+    transform: scale(0.08) rotate(-14deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.18) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes legacy-branch-grow {
+  0% {
+    opacity: 0.12;
+    stroke-dashoffset: 1;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes legacy-surge-pulse {
+  0% {
+    opacity: 0.48;
+  }
+  42% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.88;
+  }
+}
+
+@keyframes legacy-surge-branch-draw {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0.25;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes legacy-surge-leaf {
+  0% {
+    opacity: 0.14;
+    transform: scale(0.25) rotate(-10deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.22) rotate(5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes legacy-leaf-sway {
+  0%,
+  100% {
+    transform: rotate(calc(var(--tree-wind-deg, 3deg) * -0.55));
+  }
+  45% {
+    transform: rotate(calc(var(--tree-wind-deg, 3deg) * 1.15));
+  }
+  72% {
+    transform: rotate(calc(var(--tree-wind-deg, 3deg) * 0.35));
+  }
+}
+
+@keyframes legacy-branch-sway {
+  0%,
+  100% {
+    transform: rotate(calc(var(--tree-branch-deg, 0.85deg) * -0.45));
+  }
+  50% {
+    transform: rotate(calc(var(--tree-branch-deg, 0.85deg) * 1.05));
+  }
+}
+
+@keyframes legacy-leaf-rustle {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  22% {
+    transform: rotate(15deg) scale(1.09);
+  }
+  48% {
+    transform: rotate(-11deg) scale(1.04);
+  }
+  74% {
+    transform: rotate(6deg) scale(1.02);
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes legacy-root-breathe {
+  0%,
+  100% {
+    opacity: 0.68;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+}
+
+@keyframes legacy-relic-shimmer {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes legacy-canopy-glow-breathe {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+.legacy-leaf-grow {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: legacy-leaf-grow 760ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.legacy-branch-grow {
+  animation: legacy-branch-grow 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.legacy-surge-pulse {
+  animation: legacy-surge-pulse 1200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.legacy-surge-branch-draw {
+  stroke-dasharray: 1;
+  animation: legacy-surge-branch-draw 920ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.legacy-surge-leaf {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: legacy-surge-leaf 920ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.legacy-leaf-sway {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: legacy-leaf-sway var(--leaf-sway-dur, 4.4s) ease-in-out var(--leaf-sway-delay, 0s) infinite;
+  will-change: transform;
+}
+
+.legacy-branch-sway {
+  animation: legacy-branch-sway var(--branch-sway-dur, 6.4s) ease-in-out var(--branch-sway-delay, 0s) infinite;
+  will-change: transform;
+}
+
+.legacy-leaf-rustle {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: legacy-leaf-rustle 580ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+
+.legacy-root-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: legacy-root-breathe var(--root-pulse-dur, 3.8s) ease-in-out var(--root-pulse-delay, 0s) infinite;
+}
+
+.legacy-relic-shimmer {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: legacy-relic-shimmer var(--relic-shimmer-dur, 4.6s) ease-in-out var(--relic-shimmer-delay, 0s) infinite;
+}
+
+.legacy-canopy-glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: legacy-canopy-glow-breathe 6.5s ease-in-out infinite;
+}
+
+/* Disable continuous Legacy Tree animations cleanly when Tree Animations is OFF or Battery Saver is ON */
+[data-tree-anim="off"] .legacy-leaf-sway,
+[data-tree-anim="off"] .legacy-branch-sway,
+[data-tree-anim="off"] .legacy-root-breathe,
+[data-tree-anim="off"] .legacy-relic-shimmer,
+[data-tree-anim="off"] .legacy-canopy-glow,
+[data-tree-anim="off"] .legacy-leaf-rustle,
+html[data-battery-saver="true"] .legacy-branch-sway,
+html[data-battery-saver="true"] .legacy-canopy-glow {
+  animation: none !important;
+  will-change: auto;
+}
+
+/* -------------------------------------------------------------
+   APP-LIKE TACTILE FEEDBACK, TRANSITIONS & CINEMATIC MOTION
+   Strictly compositor-only (transform & opacity) for 60fps.
+   Respects prefers-reduced-motion AND html[data-motion].
+   ------------------------------------------------------------- */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  transition-property: color, background-color, border-color, opacity, box-shadow, transform;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+button:not(:disabled):active,
+[role="button"]:not([aria-disabled="true"]):active {
+  transform: scale(0.975);
+}
+
+@keyframes arise-screen-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.arise-screen-transition {
+  animation: arise-screen-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes arise-skeleton-pulse {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.82;
+  }
+}
+
+.arise-skeleton {
+  animation: arise-skeleton-pulse 1.35s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes arise-cinematic-flash {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.28;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.arise-cinematic-flash {
+  animation: arise-cinematic-flash 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity;
+}
+
+@keyframes arise-cinematic-shake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  15% {
+    transform: translate3d(-4px, 2px, 0);
+  }
+  30% {
+    transform: translate3d(4px, -2px, 0);
+  }
+  45% {
+    transform: translate3d(-3px, -1px, 0);
+  }
+  65% {
+    transform: translate3d(2px, 1px, 0);
+  }
+  82% {
+    transform: translate3d(-1px, 0, 0);
+  }
+}
+
+.arise-cinematic-shake {
+  animation: arise-cinematic-shake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  will-change: transform;
+}
+
+@keyframes arise-boot-bar {
+  0% {
+    transform: scaleX(0.06);
+  }
+  35% {
+    transform: scaleX(0.46);
+  }
+  72% {
+    transform: scaleX(0.84);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.arise-boot-bar {
+  transform-origin: left center;
+  animation: arise-boot-bar 1350ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+/* -------------------------------------------------------------
+   CINEMATIC VISUAL EFFECTS (Living Background, Quest Bursts,
+   Fly-to-Counter, Glitch Level Reveal, Shockwaves, Rarity Sheen)
+   Strictly transform & opacity only for 60fps compositor rendering.
+   ------------------------------------------------------------- */
+@keyframes arise-grid-breathe {
+  0%, 100% {
+    opacity: 0.32;
+  }
+  50% {
+    opacity: 0.68;
+  }
+}
+
+.arise-grid-pulse {
+  animation: arise-grid-breathe 9s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes arise-living-scan {
+  0% {
+    transform: translate3d(0, -140px, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 105vh, 0);
+    opacity: 0;
+  }
+}
+
+.arise-living-scanline {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(var(--theme-accent-rgb, 220, 38, 38), 0.055) 52%,
+    rgba(var(--theme-accent-rgb, 220, 38, 38), 0.015) 75%,
+    transparent 100%
+  );
+  animation: arise-living-scan 11s linear infinite;
+  will-change: transform, opacity;
+}
+
+html[data-theme="white-standard"] .arise-living-scanline {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(var(--theme-accent-rgb, 220, 38, 38), 0.04) 52%,
+    transparent 100%
+  );
+}
+
+@keyframes arise-quest-glow {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.99);
+  }
+  45% {
+    opacity: 0.65;
+    transform: scale(1.018);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+.arise-quest-glow-ring {
+  border: 1.5px solid var(--theme-accent-primary, #DC2626);
+  background: radial-gradient(
+    circle at center,
+    rgba(var(--theme-accent-rgb, 220, 38, 38), 0.16) 0%,
+    rgba(var(--theme-accent-rgb, 220, 38, 38), 0) 75%
+  );
+  animation: arise-quest-glow 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes arise-fly-to-counter {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(0.72);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(-50%, calc(-50% - 14px), 0) scale(1.05);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(
+        calc(-50% + var(--fly-mid-x, 0px)),
+        calc(-50% + var(--fly-mid-y, -40px)),
+        0
+      )
+      scale(0.96);
+  }
+  92% {
+    opacity: 0.92;
+    transform: translate3d(
+        calc(-50% + var(--fly-dx, 0px)),
+        calc(-50% + var(--fly-dy, -120px)),
+        0
+      )
+      scale(0.72);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(
+        calc(-50% + var(--fly-dx, 0px)),
+        calc(-50% + var(--fly-dy, -120px)),
+        0
+      )
+      scale(0.45);
+  }
+}
+
+.arise-fly-mote {
+  animation: arise-fly-to-counter 760ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes arise-counter-pop-kf {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.arise-counter-pop {
+  display: inline-block;
+  animation: arise-counter-pop-kf 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+@keyframes arise-impact-flash-kf {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: var(--flash-peak, 0.16);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.arise-impact-flash-subtle {
+  --flash-peak: 0.1;
+  animation: arise-impact-flash-kf 280ms ease-out forwards;
+  will-change: opacity;
+}
+
+.arise-impact-flash-major {
+  --flash-peak: 0.18;
+  animation: arise-impact-flash-kf 380ms ease-out forwards;
+  will-change: opacity;
+}
+
+.arise-impact-flash-legendary {
+  --flash-peak: 0.24;
+  animation: arise-impact-flash-kf 460ms ease-out forwards;
+  will-change: opacity;
+}
+
+@keyframes arise-shell-shake-kf {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-3px, 1.5px, 0);
+  }
+  45% {
+    transform: translate3d(3px, -1.5px, 0);
+  }
+  70% {
+    transform: translate3d(-2px, -1px, 0);
+  }
+  88% {
+    transform: translate3d(1px, 0.5px, 0);
+  }
+}
+
+.arise-shell-shake {
+  animation: arise-shell-shake-kf 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  will-change: transform;
+}
+
+@keyframes arise-light-burst-kf {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-18deg);
+  }
+  28% {
+    opacity: 0.85;
+    transform: scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0.22;
+    transform: scale(1.16) rotate(24deg);
+  }
+}
+
+.arise-light-burst {
+  animation: arise-light-burst-kf 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes arise-shockwave-kf {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(4.8);
+  }
+}
+
+.arise-shockwave-ring {
+  animation: arise-shockwave-kf 820ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.arise-shockwave-ring-delayed {
+  opacity: 0;
+  animation: arise-shockwave-kf 960ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes arise-halo-spin {
+  from {
+    transform: rotate(0deg) scale(0.95);
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 0.55;
+  }
+  to {
+    transform: rotate(360deg) scale(1);
+    opacity: 0.4;
+  }
+}
+
+.arise-legendary-halo {
+  animation: arise-halo-spin 18s linear infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes arise-sheen-sweep {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(220%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.arise-card-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.16) 50%,
+    transparent 100%
+  );
+  animation: arise-sheen-sweep 950ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards;
+  will-change: transform, opacity;
+}
+
+/* Technical Glitch Reveal on Level / Rank / Day Cleared Title */
+@keyframes arise-glitch-jitter {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-2px, 0, 0);
+  }
+  40% {
+    transform: translate3d(2px, -1px, 0);
+  }
+  60% {
+    transform: translate3d(-1.5px, 1px, 0);
+  }
+  80% {
+    transform: translate3d(1.5px, 0, 0);
+  }
+}
+
+@keyframes arise-glitch-slice-a {
+  0%, 100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    opacity: 0.72;
+    transform: translate3d(-3px, -1px, 0);
+  }
+  55% {
+    opacity: 0.45;
+    transform: translate3d(2px, 1px, 0);
+  }
+  80% {
+    opacity: 0;
+  }
+}
+
+@keyframes arise-glitch-slice-b {
+  0%, 100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    opacity: 0.65;
+    transform: translate3d(3px, 1px, 0);
+  }
+  50% {
+    opacity: 0.4;
+    transform: translate3d(-2px, -1px, 0);
+  }
+  85% {
+    opacity: 0;
+  }
+}
+
+.arise-glitch-number {
+  animation: arise-glitch-jitter 420ms steps(2, end) 2;
+  will-change: transform;
+}
+
+.arise-glitch-number::before,
+.arise-glitch-number::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.arise-glitch-number::before {
+  color: var(--theme-accent-primary, #DC2626);
+  clip-path: inset(0 0 52% 0);
+  animation: arise-glitch-slice-a 480ms steps(2, end) 1 forwards;
+}
+
+.arise-glitch-number::after {
+  color: #38BDF8;
+  clip-path: inset(52% 0 0 0);
+  animation: arise-glitch-slice-b 480ms steps(2, end) 1 forwards;
+}
+
+/* Subtle motion mode dials back shake/flash while keeping smooth feedback */
+html[data-motion="subtle"] .arise-cinematic-shake,
+html[data-motion="subtle"] .arise-shell-shake {
+  animation: none !important;
+}
+
+html[data-motion="subtle"] .arise-cinematic-flash {
+  animation-duration: 320ms;
+  opacity: 0.12;
+}
+
+/* Battery saver pauses ambient backdrop & shakes */
+html[data-battery-saver="true"] .arise-grid-pulse,
+html[data-battery-saver="true"] .arise-living-scanline,
+html[data-battery-saver="true"] .arise-legendary-halo,
+html[data-battery-saver="true"] .arise-cinematic-shake,
+html[data-battery-saver="true"] .arise-shell-shake {
+  animation: none !important;
+}
+
+/* Motion Off & OS Reduced Motion */
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-motion="off"] button:not(:disabled):active,
+html[data-motion="off"] [role="button"]:not([aria-disabled="true"]):active {
+  transform: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1066,5 +1843,10 @@ input[type="range"]::-moz-range-thumb {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  button:not(:disabled):active,
+  [role="button"]:not([aria-disabled="true"]):active {
+    transform: none !important;
   }
 }

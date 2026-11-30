@@ -1,18 +1,39 @@
 import React, { useState } from 'react';
 import {
+  AchievementRarity,
   AppState,
   Character,
   LifeCalendarSettings,
+  MotionIntensity,
   SoundCategoryId,
-  SoundEventId
+  SoundEventId,
+  SoundPackId
 } from '../types';
 import {
   playSound,
+  playAchievementSound,
+  syncSoundSettings,
   normalizeSoundSettings,
+  normalizeSoundPack,
+  getEventVolume,
+  SOUND_PACK_META,
   SOUND_CATEGORY_LABELS,
   SOUND_EVENT_META
 } from '../utils/sound';
+import {
+  detectLowEndDevice,
+  isHapticsSupported,
+  normalizeMotionIntensity,
+  prefersSystemReducedMotion,
+  triggerHaptic
+} from '../utils/appExperience';
 import { useTheme } from '../context/ThemeContext';
+import {
+  DEFAULT_LIFESPAN_YEARS,
+  parseCalendarDate,
+  resolveEffectiveBirthDate,
+  sanitizeLifespanYears
+} from '../utils/lifeHorizon';
 import { THEME_DEFINITIONS, getThemeCatalogItem } from '../data/themesData';
 import {
   Settings,
@@ -61,6 +82,8 @@ interface SettingsViewProps {
   onOpenManageGoals?: () => void;
 }
 
+const SOUND_PACKS: SoundPackId[] = ['cinematic', 'minimal', 'silent'];
+const ACHIEVEMENT_RARITIES: AchievementRarity[] = ['Common', 'Rare', 'Epic', 'Legendary'];
 const SOUND_CATEGORIES: SoundCategoryId[] = ['interface', 'progression', 'operations', 'social'];
 const SOUND_EVENTS: SoundEventId[] = [
   'click',
@@ -99,11 +122,13 @@ export default function SettingsView({
   const [showScanConfirmation, setShowScanConfirmation] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
   const [importFeedback, setImportFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
-  const [showAudioMatrix, setShowAudioMatrix] = useState(false);
+  const [showAudioMatrix, setShowAudioMatrix] = useState(true);
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const soundConfig = normalizeSoundSettings(settings.soundEnabled, settings.soundSettings);
+  const activeSoundPack = normalizeSoundPack(soundConfig.soundPack);
+  const isSilentPack = activeSoundPack === 'silent';
 
   const isCustomAvatar =
     character?.avatar &&
@@ -171,25 +196,110 @@ export default function SettingsView({
 
   const handleMasterSoundToggle = () => {
     const nextVal = !soundConfig.masterEnabled;
+    const nextSoundSettings = {
+      ...soundConfig,
+      masterEnabled: nextVal
+    };
+    syncSoundSettings(nextSoundSettings, nextVal);
     onUpdateSettings({
       soundEnabled: nextVal,
-      soundSettings: {
-        ...soundConfig,
-        masterEnabled: nextVal
-      }
+      soundSettings: nextSoundSettings
     });
-    if (nextVal) {
-      playSound('click', true);
+    if (nextVal && !isSilentPack) {
+      playSound('click', true, true);
+    }
+  };
+
+  const handleSoundPackChange = (pack: SoundPackId) => {
+    const nextSoundSettings = {
+      ...soundConfig,
+      soundPack: pack
+    };
+    syncSoundSettings(nextSoundSettings, soundConfig.masterEnabled);
+    onUpdateSettings({
+      soundSettings: nextSoundSettings
+    });
+    if (pack !== 'silent' && soundConfig.masterEnabled) {
+      playSound('click', true, true);
     }
   };
 
   const handleVolumeChange = (volume: number) => {
+    const nextSoundSettings = {
+      ...soundConfig,
+      volume
+    };
+    syncSoundSettings(nextSoundSettings, soundConfig.masterEnabled);
     onUpdateSettings({
-      soundSettings: {
-        ...soundConfig,
-        volume
-      }
+      soundSettings: nextSoundSettings
     });
+  };
+
+  const handleEventVolumeChange = (eventId: SoundEventId, volume: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+    const nextSoundSettings = {
+      ...soundConfig,
+      eventVolumes: {
+        ...soundConfig.eventVolumes,
+        [eventId]: clamped
+      }
+    };
+    syncSoundSettings(nextSoundSettings, soundConfig.masterEnabled);
+    onUpdateSettings({
+      soundSettings: nextSoundSettings
+    });
+  };
+
+  const handleAmbientToggle = () => {
+    const nextAmbient = !soundConfig.ambientEnabled;
+    const nextSoundSettings = {
+      ...soundConfig,
+      ambientEnabled: nextAmbient
+    };
+    syncSoundSettings(nextSoundSettings, soundConfig.masterEnabled);
+    onUpdateSettings({
+      soundSettings: nextSoundSettings
+    });
+    if (nextAmbient && !isSilentPack) {
+      playSound('click', soundEnabled);
+    }
+  };
+
+  const handleHapticsToggle = () => {
+    const nextHaptics = !settings.vibrationEnabled;
+    onUpdateSettings({ vibrationEnabled: nextHaptics });
+    playSound('click', soundEnabled);
+    if (nextHaptics) {
+      triggerHaptic('medium', true);
+    }
+  };
+
+  const currentMotionIntensity = normalizeMotionIntensity(settings.motionIntensity);
+  const particlesEnabled = settings.particlesEnabled ?? true;
+  const treeAnimationsEnabled = settings.treeAnimationsEnabled ?? true;
+  const batterySaverMode = Boolean(settings.batterySaverMode ?? false);
+  const systemReducedMotion = prefersSystemReducedMotion();
+  const lowEndAutoReduce = detectLowEndDevice();
+  const hapticsAvailable = isHapticsSupported();
+
+  const handleMotionChange = (nextMotion: MotionIntensity) => {
+    onUpdateSettings({ motionIntensity: nextMotion });
+    playSound('click', soundEnabled);
+  };
+
+  const handleParticlesToggle = () => {
+    onUpdateSettings({ particlesEnabled: !particlesEnabled });
+    playSound('click', soundEnabled);
+  };
+
+  const handleTreeAnimationsToggle = () => {
+    onUpdateSettings({ treeAnimationsEnabled: !treeAnimationsEnabled });
+    playSound('click', soundEnabled);
+  };
+
+  const handleBatterySaverToggle = () => {
+    onUpdateSettings({ batterySaverMode: !batterySaverMode });
+    playSound('click', soundEnabled);
   };
 
   const handleCategoryToggle = (category: SoundCategoryId) => {
@@ -210,17 +320,19 @@ export default function SettingsView({
 
   const handleEventToggle = (eventId: SoundEventId) => {
     const nextEnabled = !soundConfig.events[eventId];
-    onUpdateSettings({
-      soundSettings: {
-        ...soundConfig,
-        events: {
-          ...soundConfig.events,
-          [eventId]: nextEnabled
-        }
+    const nextSoundSettings = {
+      ...soundConfig,
+      events: {
+        ...soundConfig.events,
+        [eventId]: nextEnabled
       }
+    };
+    syncSoundSettings(nextSoundSettings, soundConfig.masterEnabled);
+    onUpdateSettings({
+      soundSettings: nextSoundSettings
     });
-    if (nextEnabled) {
-      playSound(eventId, true);
+    if (nextEnabled && !isSilentPack) {
+      playSound(eventId, true, true);
     }
   };
 
@@ -551,21 +663,218 @@ export default function SettingsView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Master Volume & Interface Style */}
             <div className="space-y-5">
-              <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] space-y-2.5">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="font-display text-zinc-300">Master Output Volume</span>
-                  <span className="font-display text-red-400 tabular-nums">{soundConfig.volume}%</span>
+              <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] space-y-4">
+                <div className="space-y-2.5">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-display text-zinc-300">Master Output Volume</span>
+                    <span className="font-display text-red-400 tabular-nums">{soundConfig.volume}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Master Output Volume"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={soundConfig.volume}
+                    disabled={!soundConfig.masterEnabled || isSilentPack}
+                    onChange={(e) => handleVolumeChange(parseInt(e.target.value, 10))}
+                    className="w-full disabled:opacity-40"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={soundConfig.volume}
-                  disabled={!soundConfig.masterEnabled}
-                  onChange={(e) => handleVolumeChange(parseInt(e.target.value, 10))}
-                  className="w-full disabled:opacity-40"
-                />
+
+                {/* Sound Pack Selector (Cinematic / Minimal / Silent) */}
+                <div className="border-t border-[#24242C] pt-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-display text-zinc-300">Sound Pack</span>
+                    <span className="text-[11px] font-mono text-zinc-400">
+                      {SOUND_PACK_META[activeSoundPack].label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Sound Pack">
+                    {SOUND_PACKS.map((packId) => {
+                      const packMeta = SOUND_PACK_META[packId];
+                      const selected = activeSoundPack === packId;
+                      return (
+                        <button
+                          key={packId}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={!soundConfig.masterEnabled}
+                          onClick={() => handleSoundPackChange(packId)}
+                          className={`px-2.5 py-2 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors disabled:opacity-40 ${
+                            selected
+                              ? 'bg-red-600 border-red-600 text-white'
+                              : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white hover:border-[#383844]'
+                          }`}
+                        >
+                          {packMeta.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    {SOUND_PACK_META[activeSoundPack].description}
+                  </p>
+                </div>
+              </div>
+
+              {/* Ambient Loop, Haptics & Motion Intensity Controls */}
+              <div className="p-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-display text-zinc-200 block">Ambient Layer</span>
+                    <span className="text-[11px] text-zinc-500 block">
+                      Quiet low-frequency drone that fades smoothly and stops when tab is hidden (default off)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(soundConfig.ambientEnabled)}
+                    disabled={!soundConfig.masterEnabled || isSilentPack}
+                    onClick={handleAmbientToggle}
+                    className={`px-3 py-1.5 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors shrink-0 disabled:opacity-40 ${
+                      soundConfig.ambientEnabled && !isSilentPack
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {soundConfig.ambientEnabled && !isSilentPack ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="border-t border-[#24242C] pt-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-display text-zinc-200 block">Haptics</span>
+                    <span className="text-[11px] text-zinc-500 block">
+                      {hapticsAvailable
+                        ? 'Tactile vibration for taps, quests, level-ups, and alerts'
+                        : 'Vibration feedback (not supported on this browser)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(settings.vibrationEnabled)}
+                    onClick={handleHapticsToggle}
+                    className={`px-3 py-1.5 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors shrink-0 ${
+                      settings.vibrationEnabled
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {settings.vibrationEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="border-t border-[#24242C] pt-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-display text-zinc-200">Motion Intensity</span>
+                    {systemReducedMotion && (
+                      <span className="text-[10px] font-mono text-zinc-500">
+                        OS Reduce Motion Active
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Motion intensity">
+                    {([
+                      { id: 'off', label: 'Off' },
+                      { id: 'subtle', label: 'Subtle' },
+                      { id: 'cinematic', label: 'Cinematic' }
+                    ] as const).map((opt) => {
+                      const active = currentMotionIntensity === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleMotionChange(opt.id)}
+                          className={`py-2 px-2 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-red-600 border-red-600 text-white'
+                              : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white hover:border-[#383844]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-zinc-500 leading-snug">
+                    Controls screen transitions, button press feedback, and full-screen cinematic effects.
+                  </p>
+                </div>
+
+                <div className="border-t border-[#24242C] pt-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-display text-zinc-200 block">Particles</span>
+                    <span className="text-[11px] text-zinc-500 block">
+                      Subtle drifting background motes and quest/milestone particle bursts
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={particlesEnabled && currentMotionIntensity !== 'off'}
+                    disabled={currentMotionIntensity === 'off' || systemReducedMotion}
+                    onClick={handleParticlesToggle}
+                    className={`px-3 py-1.5 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors shrink-0 disabled:opacity-40 ${
+                      particlesEnabled && currentMotionIntensity !== 'off'
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {particlesEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="border-t border-[#24242C] pt-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-display text-zinc-200 block">Tree Animations</span>
+                    <span className="text-[11px] text-zinc-500 block">
+                      Living wind sway, canopy glow, seasonal particles, and root energy pulses on the Legacy Tree
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={treeAnimationsEnabled && currentMotionIntensity !== 'off'}
+                    disabled={currentMotionIntensity === 'off' || systemReducedMotion}
+                    onClick={handleTreeAnimationsToggle}
+                    className={`px-3 py-1.5 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors shrink-0 disabled:opacity-40 ${
+                      treeAnimationsEnabled && currentMotionIntensity !== 'off'
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {treeAnimationsEnabled && currentMotionIntensity !== 'off' ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="border-t border-[#24242C] pt-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-display text-zinc-200 block">Battery Saver Mode</span>
+                    <span className="text-[11px] text-zinc-500 block">
+                      {lowEndAutoReduce
+                        ? 'Reduces Legacy Tree motion & pauses background canvas (auto-reduction active for this device)'
+                        : 'Throttles Legacy Tree particles to 30fps and pauses background animations to save power'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={batterySaverMode}
+                    onClick={handleBatterySaverToggle}
+                    className={`px-3 py-1.5 rounded-[2px] border text-[11px] font-display cursor-pointer transition-colors shrink-0 ${
+                      batterySaverMode
+                        ? 'bg-red-600 border-red-600 text-white'
+                        : 'bg-[#121216] border-[#24242C] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {batterySaverMode ? 'ON' : 'OFF'}
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2.5">
@@ -733,47 +1042,107 @@ export default function SettingsView({
           </div>
 
           {showAudioMatrix && (
-            <div className="pt-4 border-t border-[#24242C] grid grid-cols-1 sm:grid-cols-2 gap-2 animate-fadeIn">
-              {SOUND_EVENTS.map((ev) => {
-                const meta = SOUND_EVENT_META[ev];
-                const isOn = soundConfig.events[ev];
-                return (
-                  <div
-                    key={ev}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]"
-                  >
-                    <div className="min-w-0">
-                      <span className="text-xs font-display text-white block truncate">{meta.label}</span>
-                      <span className="text-[11px] text-zinc-500 capitalize">
-                        {meta.category}
-                      </span>
+            <div className="pt-4 border-t border-[#24242C] space-y-3 animate-fadeIn">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-display text-zinc-300">
+                  Per-Event Mixer &amp; Audition
+                </span>
+                <span className="text-[11px] text-zinc-500">
+                  {isSilentPack
+                    ? 'Silent pack selected — switch to Cinematic or Minimal to audition'
+                    : 'Adjust individual cue levels and press Test to preview'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {SOUND_EVENTS.map((ev) => {
+                  const meta = SOUND_EVENT_META[ev];
+                  const isOn = soundConfig.events[ev];
+                  const eventVol = getEventVolume(ev, soundConfig);
+                  const controlsDisabled = !soundConfig.masterEnabled || isSilentPack;
+                  return (
+                    <div
+                      key={ev}
+                      data-sound-event={ev}
+                      className="px-3 py-2.5 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-xs font-display text-white block truncate">
+                            {meta.label}
+                          </span>
+                          <span className="text-[11px] text-zinc-500 capitalize">
+                            {meta.category}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => playSound(ev, true, true)}
+                            disabled={controlsDisabled}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#121216] border border-[#24242C] text-[11px] font-display text-zinc-300 hover:text-white hover:border-[#383844] cursor-pointer disabled:opacity-40"
+                            title={`Test ${meta.label}`}
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>Test</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!soundConfig.masterEnabled}
+                            onClick={() => handleEventToggle(ev)}
+                            className={`px-2.5 py-1 rounded-[2px] text-[11px] font-display cursor-pointer transition-colors disabled:opacity-40 ${
+                              isOn
+                                ? 'bg-red-600 text-white'
+                                : 'bg-[#121216] border border-[#24242C] text-zinc-500'
+                            }`}
+                          >
+                            {isOn ? 'ON' : 'OFF'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="range"
+                          aria-label={`${meta.label} volume`}
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={eventVol}
+                          disabled={controlsDisabled || !isOn}
+                          onChange={(e) => handleEventVolumeChange(ev, parseInt(e.target.value, 10))}
+                          className="w-full disabled:opacity-40"
+                        />
+                        <span className="text-[11px] font-mono tabular-nums text-zinc-400 w-9 text-right shrink-0">
+                          {eventVol}%
+                        </span>
+                      </div>
+
+                      {ev === 'achievement' && (
+                        <div className="pt-1.5 border-t border-[#24242C]/80 flex items-center justify-between gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-mono uppercase text-zinc-500">
+                            Rarity Test
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {ACHIEVEMENT_RARITIES.map((rarity) => (
+                              <button
+                                key={rarity}
+                                type="button"
+                                disabled={controlsDisabled}
+                                onClick={() => playAchievementSound(rarity, true, true)}
+                                className="px-1.5 py-0.5 rounded-[2px] bg-[#121216] border border-[#24242C] text-[10px] font-mono text-zinc-300 hover:text-white hover:border-red-600/70 cursor-pointer disabled:opacity-40 transition-colors"
+                                title={`Test ${rarity} achievement sound`}
+                              >
+                                {rarity}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => playSound(ev, true)}
-                        disabled={!soundConfig.masterEnabled}
-                        className="p-1.5 rounded-[2px] bg-[#121216] border border-[#24242C] text-zinc-400 hover:text-white cursor-pointer disabled:opacity-40"
-                        title={`Test ${meta.label}`}
-                      >
-                        <Play className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!soundConfig.masterEnabled}
-                        onClick={() => handleEventToggle(ev)}
-                        className={`px-2.5 py-1 rounded-[2px] text-[11px] font-display cursor-pointer transition-colors disabled:opacity-40 ${
-                          isOn
-                            ? 'bg-red-600 text-white'
-                            : 'bg-[#121216] border border-[#24242C] text-zinc-500'
-                        }`}
-                      >
-                        {isOn ? 'ON' : 'OFF'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -896,36 +1265,66 @@ export default function SettingsView({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="block text-xs font-display text-zinc-300">Expected Lifespan</label>
-                <div className="flex gap-3 items-center">
-                  <input
-                    type="range"
-                    min={20}
-                    max={120}
-                    value={fullState.lifeCalendarSettings?.expectedLifespanYears || 60}
-                    onChange={(e) => {
-                      onUpdateLifeCalendarSettings({ expectedLifespanYears: parseInt(e.target.value, 10) });
-                    }}
-                    className="flex-1"
-                  />
-                  <span className="text-sm font-display text-red-400 w-16 text-right tabular-nums">
-                    {(fullState.lifeCalendarSettings?.expectedLifespanYears || 60)} Yrs
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const effectiveLifespan = sanitizeLifespanYears(
+                  fullState.lifeCalendarSettings?.expectedLifespanYears,
+                  DEFAULT_LIFESPAN_YEARS
+                );
+                const resolvedBirth = resolveEffectiveBirthDate(fullState);
+                const birthDateValue =
+                  resolvedBirth.status === 'valid'
+                    ? resolvedBirth.date.iso
+                    : resolvedBirth.rawValue;
+                const isBirthDateInvalid = resolvedBirth.status === 'invalid';
 
-              <div className="space-y-2">
-                <label className="block text-xs font-display text-zinc-300">Date of Birth</label>
-                <input
-                  type="date"
-                  value={fullState.lifeCalendarSettings?.birthDate || '2007-04-17'}
-                  onChange={(e) => {
-                    onUpdateLifeCalendarSettings({ birthDate: e.target.value });
-                  }}
-                  className="w-full bg-[#08080A] border border-[#24242C] px-3 py-2 rounded-[2px] text-white focus:outline-none focus:border-red-600 text-xs font-display tabular-nums [color-scheme:dark]"
-                />
-              </div>
+                return (
+                  <>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-display text-zinc-300">Expected Lifespan</label>
+                      <div className="flex gap-3 items-center">
+                        <input
+                          type="range"
+                          min={20}
+                          max={120}
+                          value={Math.min(120, Math.max(20, effectiveLifespan))}
+                          onChange={(e) => {
+                            const parsed = parseInt(e.target.value, 10);
+                            if (Number.isFinite(parsed) && parsed >= 20 && parsed <= 120) {
+                              onUpdateLifeCalendarSettings({ expectedLifespanYears: parsed });
+                            }
+                          }}
+                          className="flex-1"
+                        />
+                        <span className="text-sm font-display text-red-400 w-16 text-right tabular-nums">
+                          {effectiveLifespan} Yrs
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="block text-xs font-display text-zinc-300">Date of Birth</label>
+                      <input
+                        type="date"
+                        value={parseCalendarDate(birthDateValue)?.iso || ''}
+                        onChange={(e) => {
+                          onUpdateLifeCalendarSettings({ birthDate: e.target.value });
+                        }}
+                        className="w-full bg-[#08080A] border border-[#24242C] px-3 py-2 rounded-[2px] text-white focus:outline-none focus:border-red-600 text-xs font-display tabular-nums [color-scheme:dark]"
+                      />
+                      {resolvedBirth.status === 'missing' && (
+                        <p className="text-[11px] font-mono text-zinc-500">
+                          Set your date of birth to enable Lifetime Deep Horizon calculations.
+                        </p>
+                      )}
+                      {isBirthDateInvalid && (
+                        <p className="text-[11px] font-mono text-red-400">
+                          Saved date of birth is invalid. Select a valid calendar date to restore Lifetime Deep Horizon.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="space-y-4">

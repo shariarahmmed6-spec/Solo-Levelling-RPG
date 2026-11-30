@@ -54,6 +54,16 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({
     const root = document.documentElement;
     root.setAttribute('data-theme', theme);
     root.style.colorScheme = theme === 'white-standard' ? 'light' : 'dark';
+    root.style.backgroundColor = tokens.background.primary;
+    if (typeof document !== 'undefined') {
+      let themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+      if (!themeMeta) {
+        themeMeta = document.createElement('meta');
+        themeMeta.name = 'theme-color';
+        document.head.appendChild(themeMeta);
+      }
+      themeMeta.setAttribute('content', tokens.background.primary);
+    }
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('arise_theme', theme);
     }

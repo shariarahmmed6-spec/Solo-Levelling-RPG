@@ -247,7 +247,12 @@ export default function Trackers({
 
                   {photoUrl ? (
                     <div className="relative w-28 h-20 rounded-[2px] overflow-hidden border border-[#24242C]">
-                      <img src={photoUrl} alt="Fitness progress" className="w-full h-full object-cover" />
+                      <img
+                        src={photoUrl}
+                        alt="Fitness progress"
+                        onError={() => setPhotoUrl(null)}
+                        className="w-full h-full object-cover"
+                      />
                       <button
                         type="button"
                         onClick={() => setPhotoUrl(null)}

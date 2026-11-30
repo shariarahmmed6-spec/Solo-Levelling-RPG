@@ -2,11 +2,13 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   signInWithPopup,
+  signInWithCredential,
   GoogleAuthProvider,
   signOut as firebaseSignOut,
   onAuthStateChanged,
   User
 } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
 import {
   getFirestore,
   doc,
@@ -28,6 +30,7 @@ import {
   CrateMilestoneClaim,
   FocusSessionRecord,
   InventoryItem,
+  PersonalTask,
   SupplyCrateId,
   ThemeMode,
   UserGoal
@@ -131,28 +134,197 @@ export async function testFirestoreConnection() {
 }
 testFirestoreConnection();
 
+export type GoogleAuthErrorKind = 'cancelled' | 'network' | 'failed';
+
+export interface FormattedGoogleAuthError {
+  kind: GoogleAuthErrorKind;
+  message: string;
+}
+
 /**
- * Sign In with Google Popup
+ * Classifies Google Sign-In errors across Web Firebase Auth and Capacitor Android native flows
+ * into clear user-facing messages (cancelled, no network, or failed).
+ */
+export function formatGoogleAuthError(error: unknown): FormattedGoogleAuthError {
+  const errObj = (error && typeof error === 'object' ? error : {}) as {
+    code?: unknown;
+    message?: unknown;
+    authErrorKind?: unknown;
+  };
+  const code = typeof errObj.code === 'string' ? errObj.code.toLowerCase() : '';
+  const message =
+    typeof errObj.message === 'string'
+      ? errObj.message
+      : error instanceof Error
+        ? error.message
+        : String(error || '');
+  const lowerMsg = message.toLowerCase();
+
+  // Preserve pre-classified error if re-passed by a caller
+  if (
+    errObj.authErrorKind === 'cancelled' ||
+    errObj.authErrorKind === 'network' ||
+    errObj.authErrorKind === 'failed'
+  ) {
+    return {
+      kind: errObj.authErrorKind,
+      message: message || 'Google sign-in failed. Please try again.'
+    };
+  }
+
+  // 1. User cancelled sign-in (Web popup closed or Android Credential Manager / Google Sign-In cancelled)
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/user-cancelled' ||
+    code === 'auth/cancelled-by-user' ||
+    code === '12501' ||
+    code === '16' ||
+    lowerMsg.includes('cancel') ||
+    lowerMsg.includes('user dismissed') ||
+    lowerMsg.includes('12501') ||
+    lowerMsg.includes('getcredentialcancellationexception')
+  ) {
+    return {
+      kind: 'cancelled',
+      message: 'Google sign-in was cancelled.'
+    };
+  }
+
+  // 2. Network / offline failure
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (
+    isOffline ||
+    code === 'auth/network-request-failed' ||
+    code === '7' ||
+    lowerMsg.includes('network') ||
+    lowerMsg.includes('no internet') ||
+    lowerMsg.includes('unable to resolve host') ||
+    lowerMsg.includes('failed to connect') ||
+    lowerMsg.includes('timed out') ||
+    lowerMsg.includes('timeout')
+  ) {
+    return {
+      kind: 'network',
+      message: 'No internet connection. Check your network and try again.'
+    };
+  }
+
+  // 3. Specific actionable failure modes
+  if (code === 'auth/popup-blocked') {
+    return {
+      kind: 'failed',
+      message: 'Google sign-in popup was blocked by your browser. Allow popups and try again.'
+    };
+  }
+
+  if (
+    lowerMsg.includes('no credentials available') ||
+    lowerMsg.includes('nocredentialexception') ||
+    lowerMsg.includes('no google account')
+  ) {
+    return {
+      kind: 'failed',
+      message: 'No Google account found on this device. Add a Google account in Android Settings and try again.'
+    };
+  }
+
+  if (
+    lowerMsg.includes('developer_error') ||
+    lowerMsg.includes('12500') ||
+    /\b10:/.test(lowerMsg)
+  ) {
+    return {
+      kind: 'failed',
+      message: 'Google sign-in failed due to an Android app configuration mismatch. Check SHA-1 and google-services.json.'
+    };
+  }
+
+  return {
+    kind: 'failed',
+    message: 'Google sign-in failed. Please try again.'
+  };
+}
+
+/**
+ * Sign In with Google.
+ * - Native (Capacitor Android/iOS): uses native @capacitor-firebase/authentication Google Sign-In
+ *   to obtain an ID token and signs into the existing Firebase JS SDK via signInWithCredential().
+ * - Web: preserves the existing signInWithPopup() flow unchanged.
  */
 export async function signInWithGoogle(): Promise<User> {
   try {
+    if (Capacitor.isNativePlatform()) {
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      const result = await FirebaseAuthentication.signInWithGoogle();
+      const idToken = result.credential?.idToken;
+      if (!idToken || typeof idToken !== 'string') {
+        const tokenErr = new Error('Google sign-in did not return an ID token.') as Error & { code?: string };
+        tokenErr.code = 'auth/missing-id-token';
+        throw tokenErr;
+      }
+
+      const credential = GoogleAuthProvider.credential(idToken);
+      const userCredential = await signInWithCredential(auth, credential);
+      return userCredential.user;
+    }
+
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
-  } catch (error: any) {
-    console.error('[Auth Error] Google Sign-in failed:', error);
-    throw error;
+  } catch (error: unknown) {
+    const classified = formatGoogleAuthError(error);
+    const rawCode =
+      error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : undefined;
+    console.error(
+      '[Auth Error] Google Sign-in failed:',
+      classified.kind,
+      rawCode || (error instanceof Error ? error.message : 'unknown')
+    );
+
+    const normalized = new Error(classified.message) as Error & {
+      code?: string;
+      authErrorKind?: GoogleAuthErrorKind;
+    };
+    normalized.code =
+      rawCode ||
+      (classified.kind === 'cancelled'
+        ? 'auth/cancelled-by-user'
+        : classified.kind === 'network'
+          ? 'auth/network-request-failed'
+          : 'auth/google-signin-failed');
+    normalized.authErrorKind = classified.kind;
+    throw normalized;
   }
 }
 
 /**
- * Sign Out from Firebase
+ * Sign Out from Firebase JS SDK and (on native Capacitor platforms) from the native plugin.
  */
 export async function signOutUser(): Promise<void> {
+  let webError: unknown = null;
+  let nativeError: unknown = null;
+
   try {
     await firebaseSignOut(auth);
   } catch (error) {
-    console.error('[Auth Error] Sign-out failed:', error);
-    throw error;
+    webError = error;
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      await FirebaseAuthentication.signOut();
+    } catch (error) {
+      nativeError = error;
+    }
+  }
+
+  if (webError || nativeError) {
+    const err = webError || nativeError;
+    console.error('[Auth Error] Sign-out failed:', err instanceof Error ? err.message : String(err));
+    throw err;
   }
 }
 
@@ -163,6 +335,7 @@ export interface CloudSaveData {
   email?: string;
   displayName?: string;
   goalsSubcollectionAuthoritative?: boolean;
+  personalTasksSubcollectionAuthoritative?: boolean;
 }
 
 import { getAvatarFromStorage } from '../utils/avatarStorage';
@@ -265,7 +438,8 @@ export async function fetchStateFromCloud(user: User): Promise<CloudSaveData | n
       lastSyncedAt: data.lastSyncedAt || data.updatedAt || new Date().toISOString(),
       email: data.email,
       displayName: data.displayName,
-      goalsSubcollectionAuthoritative: Boolean(data.goalsSubcollectionAuthoritative)
+      goalsSubcollectionAuthoritative: Boolean(data.goalsSubcollectionAuthoritative),
+      personalTasksSubcollectionAuthoritative: Boolean(data.personalTasksSubcollectionAuthoritative)
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -1428,3 +1602,125 @@ export async function reconcileUserGoalsAndQuestsInCloud(
     syncedAt
   };
 }
+
+function buildValidatedPersonalTaskPayload(
+  userId: string,
+  task: PersonalTask
+): Record<string, unknown> {
+  const nowIso = new Date().toISOString();
+  const payload: Record<string, unknown> = {
+    id: task.id.slice(0, 128),
+    userId,
+    title: task.title.trim().slice(0, 160),
+    category: (task.category || 'Personal').trim().slice(0, 40) || 'Personal',
+    priority:
+      task.priority === 'high' || task.priority === 'low' || task.priority === 'medium'
+        ? task.priority
+        : 'medium',
+    completed: Boolean(task.completed),
+    scheduledDate: (task.scheduledDate || nowIso.slice(0, 10)).slice(0, 10),
+    order: Math.max(0, Math.min(10000, Math.floor(Number(task.order) || 0))),
+    createdAt: (task.createdAt || nowIso).slice(0, 40),
+    updatedAt: (task.updatedAt || nowIso).slice(0, 40)
+  };
+
+  if (task.description && task.description.trim().length > 0) {
+    payload.description = task.description.trim().slice(0, 800);
+  }
+  if (
+    typeof task.estimatedMinutes === 'number' &&
+    Number.isFinite(task.estimatedMinutes) &&
+    task.estimatedMinutes >= 5
+  ) {
+    payload.estimatedMinutes = Math.max(5, Math.min(720, Math.round(task.estimatedMinutes)));
+  }
+  if (task.deadline && task.deadline.trim().length > 0) {
+    payload.deadline = task.deadline.trim().slice(0, 40);
+  }
+  if (task.reminder && task.reminder.trim().length > 0) {
+    payload.reminder = task.reminder.trim().slice(0, 80);
+  }
+  if (task.completed && task.completedAt) {
+    payload.completedAt = task.completedAt.slice(0, 40);
+  } else {
+    payload.completedAt = null;
+  }
+  if (task.linkedGoalId && task.linkedGoalId.trim().length > 0) {
+    payload.linkedGoalId = task.linkedGoalId.trim().slice(0, 128);
+  }
+  if (task.linkedGoalTitle && task.linkedGoalTitle.trim().length > 0) {
+    payload.linkedGoalTitle = task.linkedGoalTitle.trim().slice(0, 160);
+  }
+  if (task.carryOverDismissedDate && task.carryOverDismissedDate.trim().length === 10) {
+    payload.carryOverDismissedDate = task.carryOverDismissedDate.trim();
+  }
+
+  return payload;
+}
+
+/**
+ * Fetches owner-private personal tasks from `/users/{uid}/personal_tasks` scoped strictly by `userId == user.uid`.
+ */
+export async function fetchPersonalTasksFromCloud(
+  user: User
+): Promise<PersonalTask[]> {
+  if (!user?.uid) return [];
+  const path = `users/${user.uid}/personal_tasks`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'personal_tasks'),
+      where('userId', '==', user.uid)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as PersonalTask);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * Atomically persists personal tasks under `/users/{uid}/personal_tasks/{taskId}` and updates
+ * the user's cloud profile document in a single Firestore `writeBatch`.
+ */
+export async function commitPersonalTasksBatchToCloud(
+  user: User,
+  tasks: PersonalTask[],
+  options?: {
+    deletedTaskIds?: string[];
+  }
+): Promise<void> {
+  if (!user?.uid) return;
+  const path = `users/${user.uid}/personal_tasks`;
+  try {
+    const batch = writeBatch(db);
+    const activeIds = new Set<string>();
+    for (const task of tasks) {
+      if (!task?.id) continue;
+      activeIds.add(task.id);
+      const taskRef = doc(db, 'users', user.uid, 'personal_tasks', task.id);
+      batch.set(taskRef, buildValidatedPersonalTaskPayload(user.uid, task));
+    }
+
+    const deletedIds = Array.from(new Set(options?.deletedTaskIds || [])).filter(
+      (id) => Boolean(id) && !activeIds.has(id)
+    );
+    for (const delId of deletedIds) {
+      const taskRef = doc(db, 'users', user.uid, 'personal_tasks', delId);
+      batch.delete(taskRef);
+    }
+
+    batch.set(
+      doc(db, 'users', user.uid),
+      {
+        personalTasksSubcollectionAuthoritative: true,
+        updatedAt: new Date().toISOString()
+      },
+      { merge: true }
+    );
+
+    await batch.commit();
+  } catch (error) {
+    console.warn('[Firebase] Non-fatal personal tasks subcollection sync warning:', path, error);
+  }
+}
+
