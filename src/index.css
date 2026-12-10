@@ -1345,13 +1345,12 @@ button:not(:disabled):active,
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
 .arise-screen-transition {
-  animation: arise-screen-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform, opacity;
+  animation: arise-screen-enter 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @keyframes arise-skeleton-pulse {
@@ -1811,12 +1810,212 @@ html[data-motion="subtle"] .arise-cinematic-flash {
   opacity: 0.12;
 }
 
-/* Battery saver pauses ambient backdrop & shakes */
+/* -------------------------------------------------------------
+   ULTRA-PREMIUM SVG PROFILE FRAMES & HIGH-TIER GUILD BANNERS
+   Strictly compositor-only (transform, opacity). Respects
+   data-motion="off" | "subtle" | "cinematic", data-paused="true",
+   data-battery-saver="true", and prefers-reduced-motion.
+   ------------------------------------------------------------- */
+@keyframes arise-frame-shimmer-kf {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+@keyframes arise-frame-sweep-kf {
+  0% {
+    transform: translate3d(-32px, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.72;
+  }
+  60% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(185px, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes arise-frame-pulse-kf {
+  0%, 100% {
+    opacity: 0.56;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes arise-frame-orbit-kf {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes arise-frame-orbit-reverse-kf {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes arise-frame-particle-kf {
+  0%, 100% {
+    opacity: 0.32;
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 0.95;
+    transform: translate3d(0, -2.5px, 0);
+  }
+}
+
+@keyframes arise-showcase-light-kf {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.52;
+  }
+  70% {
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(235%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes arise-guild-banner-sweep-kf {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.14;
+  }
+  100% {
+    transform: translate3d(240%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.arise-frame-shimmer {
+  animation: arise-frame-shimmer-kf 4.2s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.arise-frame-sweep {
+  animation: arise-frame-sweep-kf 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.arise-frame-pulse {
+  animation: arise-frame-pulse-kf 3.2s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.arise-frame-orbit {
+  animation: arise-frame-orbit-kf 16s linear infinite;
+  will-change: transform;
+}
+
+.arise-frame-orbit-reverse {
+  animation: arise-frame-orbit-reverse-kf 22s linear infinite;
+  will-change: transform;
+}
+
+.arise-frame-particle {
+  animation: arise-frame-particle-kf 3.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.arise-showcase-light::after {
+  content: '';
+  position: absolute;
+  inset: -12%;
+  width: 46%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.24) 50%,
+    transparent 100%
+  );
+  animation: arise-showcase-light-kf 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.arise-guild-banner-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.16) 50%,
+    transparent 100%
+  );
+  animation: arise-guild-banner-sweep-kf 7.5s ease-in-out infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+/* Pause frame animations immediately when offscreen, tab hidden, or forced static */
+[data-paused="true"] .arise-frame-shimmer,
+[data-paused="true"] .arise-frame-sweep,
+[data-paused="true"] .arise-frame-pulse,
+[data-paused="true"] .arise-frame-orbit,
+[data-paused="true"] .arise-frame-orbit-reverse,
+[data-paused="true"] .arise-frame-particle {
+  animation-play-state: paused !important;
+}
+
+/* Subtle motion slows continuous loops for calm focus */
+html[data-motion="subtle"] .arise-frame-shimmer {
+  animation-duration: 6.4s;
+}
+html[data-motion="subtle"] .arise-frame-sweep {
+  animation-duration: 7.2s;
+}
+html[data-motion="subtle"] .arise-frame-pulse {
+  animation-duration: 5.2s;
+}
+html[data-motion="subtle"] .arise-frame-orbit {
+  animation-duration: 28s;
+}
+html[data-motion="subtle"] .arise-frame-orbit-reverse {
+  animation-duration: 36s;
+}
+html[data-motion="subtle"] .arise-guild-banner-shimmer::after {
+  animation-duration: 12s;
+}
+
+/* Battery saver pauses ambient backdrop, shakes & continuous frame loops */
 html[data-battery-saver="true"] .arise-grid-pulse,
 html[data-battery-saver="true"] .arise-living-scanline,
 html[data-battery-saver="true"] .arise-legendary-halo,
 html[data-battery-saver="true"] .arise-cinematic-shake,
-html[data-battery-saver="true"] .arise-shell-shake {
+html[data-battery-saver="true"] .arise-shell-shake,
+html[data-battery-saver="true"] .arise-frame-shimmer,
+html[data-battery-saver="true"] .arise-frame-sweep,
+html[data-battery-saver="true"] .arise-frame-pulse,
+html[data-battery-saver="true"] .arise-frame-orbit,
+html[data-battery-saver="true"] .arise-frame-orbit-reverse,
+html[data-battery-saver="true"] .arise-frame-particle,
+html[data-battery-saver="true"] .arise-guild-banner-shimmer::after {
   animation: none !important;
 }
 

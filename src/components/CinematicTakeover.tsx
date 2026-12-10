@@ -58,6 +58,30 @@ export type CinematicEventPayload =
       missionDay: number;
       streakDays: number;
       isFirstDayOrUnlock: boolean;
+    }
+  | {
+      kind: 'guildJoined';
+      eventId: string;
+      guildName: string;
+      guildTag: string;
+      roleLabel: string;
+    }
+  | {
+      kind: 'guildOperationComplete';
+      eventId: string;
+      guildName: string;
+      missionTitle: string;
+      rewardGuildXp: number;
+      rewardPersonalCoins: number;
+    }
+  | {
+      kind: 'guildTierUp';
+      eventId: string;
+      guildName: string;
+      oldTierName: string;
+      newTierName: string;
+      newTierLevel: number;
+      unlockedPerk: string;
     };
 
 interface CinematicTakeoverProps {
@@ -246,6 +270,18 @@ export const CinematicTakeover: React.FC<CinematicTakeoverProps> = ({
         playSound('dailyLogin', soundEnabled, false, { bypassRateLimit: true });
         break;
       }
+      case 'guildJoined': {
+        playSound('guildInvite', soundEnabled, false, { bypassRateLimit: true });
+        break;
+      }
+      case 'guildOperationComplete': {
+        playSound('allDailyComplete', soundEnabled, false, { bypassRateLimit: true });
+        break;
+      }
+      case 'guildTierUp': {
+        playSound('levelUp', soundEnabled, false, { bypassRateLimit: true });
+        break;
+      }
     }
 
     return () => {
@@ -366,6 +402,18 @@ export const CinematicTakeover: React.FC<CinematicTakeoverProps> = ({
       multiplier = cfg.particleMultiplier;
       primaryColor = cfg.primaryColor;
       secondaryColor = cfg.secondaryColor;
+    } else if (event.kind === 'guildJoined') {
+      multiplier = 0.65;
+      primaryColor = theme.accent;
+      secondaryColor = theme.text;
+    } else if (event.kind === 'guildOperationComplete') {
+      multiplier = 0.9;
+      primaryColor = theme.accent;
+      secondaryColor = '#F59E0B';
+    } else if (event.kind === 'guildTierUp') {
+      multiplier = 1.0;
+      primaryColor = '#F59E0B';
+      secondaryColor = theme.accent;
     }
 
     const budgetCap = Math.min(profile.maxParticles, profile.isMobile ? 72 : 132);
@@ -1257,6 +1305,148 @@ export const CinematicTakeover: React.FC<CinematicTakeoverProps> = ({
               className="w-full py-2.5 border font-display text-xs rounded-[2px] cursor-pointer"
             >
               Enter Console
+            </button>
+          </>
+        )}
+
+        {/* ==================== 7. GUILD JOINED ==================== */}
+        {event.kind === 'guildJoined' && (
+          <>
+            <div
+              style={{
+                backgroundColor: 'var(--theme-bg-secondary, #0B0B0E)',
+                borderColor: 'var(--theme-accent-primary, #DC2626)'
+              }}
+              className="w-12 h-12 mx-auto rounded-[2px] border flex items-center justify-center"
+            >
+              <Shield
+                style={{ color: 'var(--theme-accent-primary, #DC2626)' }}
+                className="w-6 h-6"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <span
+                style={{ color: 'var(--theme-accent-primary, #DC2626)' }}
+                className="text-[11px] font-mono tracking-[0.16em] uppercase font-semibold block"
+              >
+                Guild Affiliation Confirmed
+              </span>
+              <h1 className="text-xl sm:text-2xl font-display tracking-tight">
+                {event.guildName}
+              </h1>
+              <p className="text-xs font-mono opacity-75">
+                [{event.guildTag}] · Commissioned as {event.roleLabel}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                backgroundColor: 'var(--theme-accent-primary, #DC2626)'
+              }}
+              className="w-full py-3 text-white font-display text-xs rounded-[2px] cursor-pointer"
+            >
+              Enter Guild Hall
+            </button>
+          </>
+        )}
+
+        {/* ==================== 8. WEEKLY OPERATION COMPLETE ==================== */}
+        {event.kind === 'guildOperationComplete' && (
+          <>
+            <div
+              style={{
+                backgroundColor: 'var(--theme-bg-secondary, #0B0B0E)',
+                borderColor: '#F59E0B'
+              }}
+              className="w-12 h-12 mx-auto rounded-[2px] border flex items-center justify-center"
+            >
+              <Trophy className="w-6 h-6 text-amber-400" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-mono tracking-[0.16em] uppercase font-semibold text-amber-400 block">
+                Collective Operation Cleared
+              </span>
+              <h1 className="text-xl sm:text-2xl font-display tracking-tight">
+                {event.missionTitle}
+              </h1>
+              <p className="text-xs opacity-75">{event.guildName} hit the weekly objective.</p>
+            </div>
+
+            <div
+              style={{ borderColor: 'var(--theme-border-default, #24242C)' }}
+              className="py-3.5 border-y flex items-center justify-center gap-5 text-xs font-mono tabular-nums"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Coins className="w-3.5 h-3.5 text-amber-400" />
+                +{event.rewardPersonalCoins} Coins Ready
+              </span>
+              <span className="opacity-40" aria-hidden="true">·</span>
+              <span
+                style={{ color: 'var(--theme-accent-primary, #DC2626)' }}
+                className="inline-flex items-center gap-1.5 font-semibold"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                +{event.rewardGuildXp.toLocaleString()} Guild XP
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{
+                backgroundColor: 'var(--theme-accent-primary, #DC2626)'
+              }}
+              className="w-full py-3 text-white font-display text-xs rounded-[2px] cursor-pointer"
+            >
+              Claim in Guild Hall
+            </button>
+          </>
+        )}
+
+        {/* ==================== 9. GUILD TIER-UP ==================== */}
+        {event.kind === 'guildTierUp' && (
+          <>
+            <div
+              style={{
+                backgroundColor: 'var(--theme-bg-secondary, #0B0B0E)',
+                borderColor: '#F59E0B'
+              }}
+              className="w-12 h-12 mx-auto rounded-[2px] border flex items-center justify-center"
+            >
+              <Award className="w-6 h-6 text-amber-400" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-mono tracking-[0.16em] uppercase font-semibold text-amber-400 block">
+                Guild Tier Ascended · Tier {event.newTierLevel}
+              </span>
+              <h1 className="text-2xl font-display tracking-tight text-amber-300">
+                {event.newTierName}
+              </h1>
+              <p className="text-xs font-mono opacity-75">
+                {event.guildName} · {event.oldTierName} → {event.newTierName}
+              </p>
+            </div>
+
+            <div
+              style={{ borderColor: 'var(--theme-border-default, #24242C)' }}
+              className="py-3 border-y text-xs font-mono"
+            >
+              <span className="opacity-60 uppercase text-[10px] block mb-1">Unlocked Prestige</span>
+              <span>{event.unlockedPerk}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onDismiss}
+              style={{ backgroundColor: '#D97706' }}
+              className="w-full py-3 text-white font-display text-xs rounded-[2px] cursor-pointer"
+            >
+              Continue
             </button>
           </>
         )}

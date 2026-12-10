@@ -1,4 +1,5 @@
 import { Achievement, AchievementRarity, AppState, Character } from '../types';
+import { buildCanonicalFocusAggregates } from './focusCommandData';
 
 export const MAX_PINNED_ACHIEVEMENTS = 3;
 
@@ -571,9 +572,11 @@ export function evaluateAchievementProgress(state: AppState, ach: Achievement): 
       const bizMins = Math.round(
         (state.businessLogs || []).reduce((acc, log) => acc + Math.max(0, log.deepWorkHours || 0), 0) * 60
       );
-      const focusMins = (state.focusCommand?.sessions || [])
-        .filter((s) => s.phase === 'focus' && s.status === 'completed')
-        .reduce((acc, s) => acc + Math.round(Math.max(0, s.actualFocusedSeconds || 0) / 60), 0);
+      const canonicalFocus = buildCanonicalFocusAggregates(
+        state.focusCommand?.sessions || [],
+        state.focusCommand?.aggregates
+      );
+      const focusMins = Math.round(canonicalFocus.totalCompletedSeconds / 60);
       return learnMins + bizMins + focusMins;
     }
 
@@ -592,15 +595,17 @@ export function evaluateAchievementProgress(state: AppState, ach: Achievement): 
 
     case 'focus_first':
     case 'focus_sessions_10':
-      return (state.focusCommand?.sessions || []).filter(
-        (s) => s.phase === 'focus' && s.status === 'completed'
-      ).length;
+      return buildCanonicalFocusAggregates(
+        state.focusCommand?.sessions || [],
+        state.focusCommand?.aggregates
+      ).totalCompletedSessions;
 
     case 'focus_hours_25': {
-      const totalSeconds = (state.focusCommand?.sessions || [])
-        .filter((s) => s.phase === 'focus' && s.status === 'completed')
-        .reduce((acc, s) => acc + Math.max(0, s.actualFocusedSeconds || 0), 0);
-      return Math.floor(totalSeconds / 3600);
+      const canonicalFocus = buildCanonicalFocusAggregates(
+        state.focusCommand?.sessions || [],
+        state.focusCommand?.aggregates
+      );
+      return Math.floor(canonicalFocus.totalCompletedSeconds / 3600);
     }
 
     case 'quests_completed_10':

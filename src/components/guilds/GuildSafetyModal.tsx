@@ -401,12 +401,12 @@ export const GuildSafetyModal: React.FC<GuildSafetyModalProps> = ({
               </h4>
             </div>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Leaving <strong className="text-[#FAFAFA]">{guild.name}</strong> relinquishes your membership and guild mission participation. Your individual level, stats, logs, and coins remain untouched.
+              Leaving <strong className="text-[#FAFAFA]">{guild.name}</strong> relinquishes your membership and active weekly mission participation. Your individual level, stats, logs, and coins remain untouched. A <strong className="text-[#FAFAFA]">24-hour rejoin cooldown</strong> applies to this guild after departure.
             </p>
             {isOwner && guild.memberCount > 1 && (
               <div className="flex items-center gap-2 text-xs text-[#DC2626] font-mono">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>As Guild Owner, transfer ownership to another member before leaving.</span>
+                <span>As Guild Founder, transfer leadership to another member before leaving.</span>
               </div>
             )}
             <div className="pt-2">

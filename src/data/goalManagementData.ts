@@ -935,10 +935,26 @@ export function reconcileGoalsAndQuests(
         clearedFocusSelection = true;
         focusSelectionNotice =
           'Your selected focus mission was cleared because its linked goal is no longer active.';
+        const unavailableReason: 'deleted' | 'paused' | 'archived' =
+          matchedQuest?.cancellationReason === 'goal_paused'
+            ? 'paused'
+            : matchedQuest?.cancellationReason === 'goal_archived'
+              ? 'archived'
+              : 'deleted';
         nextFocusCommand = {
           ...state.focusCommand,
           selectedTarget: null,
-          selectionClearedNotice: focusSelectionNotice
+          selectionClearedNotice: focusSelectionNotice,
+          selectionUnavailableState: {
+            title: sel.title,
+            source: sel.source,
+            reason: unavailableReason,
+            category: sel.category,
+            connectedGoalTitle: sel.connectedGoalTitle,
+            questId: sel.questId,
+            goalId: sel.goalId,
+            updatedAt: nowIso
+          }
         };
       } else if (matchedQuest && matchedQuest.goalId) {
         const linked = activeGoalById.get(matchedQuest.goalId);
@@ -963,10 +979,19 @@ export function reconcileGoalsAndQuests(
           clearedFocusSelection = true;
           focusSelectionNotice =
             'Your selected focus goal was cleared because the goal is no longer active.';
+          const unavailableReason: 'deleted' | 'paused' | 'archived' = matchedMission ? 'paused' : 'deleted';
           nextFocusCommand = {
             ...state.focusCommand,
             selectedTarget: null,
-            selectionClearedNotice: focusSelectionNotice
+            selectionClearedNotice: focusSelectionNotice,
+            selectionUnavailableState: {
+              title: sel.title,
+              source: sel.source,
+              reason: unavailableReason,
+              category: sel.category,
+              goalId: sel.goalId,
+              updatedAt: nowIso
+            }
           };
         }
       } else {
@@ -976,15 +1001,31 @@ export function reconcileGoalsAndQuests(
           (a) => a.id === rawGoalId && a.status === 'active'
         );
         const matchedGoal = rawGoalId ? activeGoalById.get(rawGoalId) : undefined;
+        const anyGoal = rawGoalId ? allGoalById.get(rawGoalId) : undefined;
+        const anyAmbition = rawGoalId ? activeAmbitions.find((a) => a.id === rawGoalId) : undefined;
 
         if (!matchedGoal && !isActiveAmbition) {
           clearedFocusSelection = true;
           focusSelectionNotice =
             'Your selected focus goal was cleared because the goal is no longer active.';
+          const unavailableReason: 'deleted' | 'paused' | 'archived' =
+            anyGoal?.status === 'paused' || anyAmbition?.status === 'paused'
+              ? 'paused'
+              : anyGoal?.status === 'archived'
+                ? 'archived'
+                : 'deleted';
           nextFocusCommand = {
             ...state.focusCommand,
             selectedTarget: null,
-            selectionClearedNotice: focusSelectionNotice
+            selectionClearedNotice: focusSelectionNotice,
+            selectionUnavailableState: {
+              title: anyGoal?.text || anyAmbition?.title || sel.title,
+              source: sel.source,
+              reason: unavailableReason,
+              category: sel.category,
+              goalId: sel.goalId,
+              updatedAt: nowIso
+            }
           };
         } else if (matchedGoal && sel.title !== matchedGoal.text) {
           nextFocusCommand = {
@@ -1645,10 +1686,19 @@ export function dismissIncompleteGoalQuest(
     state.focusCommand?.selectedTarget?.source === 'quest' &&
     state.focusCommand.selectedTarget.questId === questId
   ) {
+    const sel = state.focusCommand.selectedTarget;
     nextFocusCommand = {
       ...state.focusCommand,
       selectedTarget: null,
-      selectionClearedNotice: 'Your selected focus mission was cleared because it was dismissed.'
+      selectionClearedNotice: 'Your selected focus mission was cleared because it was dismissed.',
+      selectionUnavailableState: {
+        title: sel.title,
+        source: sel.source,
+        reason: 'deleted',
+        category: sel.category,
+        questId: sel.questId,
+        updatedAt: nowIso
+      }
     };
   }
 

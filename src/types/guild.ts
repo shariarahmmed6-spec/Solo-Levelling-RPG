@@ -15,6 +15,18 @@ export type GuildEmblem =
 
 export type GuildColor = 'cyan' | 'purple' | 'gold' | 'emerald' | 'crimson' | 'blue';
 
+export type GuildEmblemShape = 'shield' | 'hexagon' | 'diamond' | 'crest' | 'octagon';
+export type GuildEmblemPattern = 'none' | 'grid' | 'diagonal' | 'radial' | 'chevron' | 'circuit';
+
+export interface GuildEmblemConfig {
+  shape: GuildEmblemShape;
+  icon: GuildEmblem;
+  pattern: GuildEmblemPattern;
+  paletteId: string;
+  primaryColor: string;
+  accentColor: string;
+}
+
 export type GuildFocus =
   | 'Study'
   | 'Fitness'
@@ -28,9 +40,12 @@ export interface Guild {
   name: string;
   code: string;
   codeLower: string;
+  motto?: string;
   description: string;
   emblem: GuildEmblem;
   color: GuildColor;
+  emblemConfig?: GuildEmblemConfig;
+  bannerStyle?: string;
   visibility: GuildVisibility;
   joinPolicy: GuildJoinPolicy;
   focus?: GuildFocus;
@@ -43,6 +58,13 @@ export interface Guild {
   xp: number;
   createdAt: string;
   activeMissionId?: string | null;
+  activeMissionTitle?: string;
+  activeMissionProgress?: number;
+  activeMissionTarget?: number;
+  activeMissionUnit?: string;
+  activeMissionEndDate?: string;
+  lastActivityAt?: string;
+  isSamplePreview?: boolean;
 }
 
 export interface GuildMember {
@@ -55,7 +77,11 @@ export interface GuildMember {
   avatar: string;
   equippedFrame?: string;
   joinedAt: string;
+  lastActiveAt?: string;
   totalContributions: number;
+  weeklyContributions?: number;
+  weeklyWeekId?: string;
+  inviteCode?: string;
 }
 
 export interface GuildJoinRequest {
@@ -79,6 +105,7 @@ export interface GuildInvitation {
   expiresAt: string;
   maxUses: number;
   usedCount: number;
+  maxMembers?: number;
   status: 'active' | 'revoked' | 'exhausted';
 }
 
@@ -133,6 +160,33 @@ export interface GuildRewardClaim {
   xpAwarded: number;
 }
 
+export type GuildActivityType =
+  | 'created'
+  | 'joined'
+  | 'left'
+  | 'completed_operation'
+  | 'tier_up'
+  | 'role_changed'
+  | 'mission_launched';
+
+export interface GuildActivityEvent {
+  id: string;
+  guildId: string;
+  type: GuildActivityType;
+  actorUid: string;
+  actorName: string;
+  message: string;
+  timestamp: string;
+  meta?: Record<string, string | number>;
+}
+
+export interface GuildVaultLedgerEntry {
+  mission: GuildMission;
+  userClaim: GuildRewardClaim | null;
+  totalClaimsCount: number;
+  claims: GuildRewardClaim[];
+}
+
 export interface ModerationReport {
   id: string;
   reporterUid: string;
@@ -157,4 +211,6 @@ export interface UserGuildIndex {
   guildName: string | null;
   role: GuildRole | null;
   joinedAt: string | null;
+  lastCreatedGuildAt?: string | null;
+  leftGuildCooldowns?: Record<string, string>;
 }

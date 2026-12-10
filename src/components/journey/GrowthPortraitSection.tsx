@@ -79,7 +79,10 @@ export const GrowthPortraitSection: React.FC<GrowthPortraitSectionProps> = ({
   onNavigateTab,
   onSelectJourneyTab
 }) => {
-  const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+  const focusSummary = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  );
   const populatedCount = portraitDimensions.filter((d) => d.hasHistoricalData).length;
 
   return (

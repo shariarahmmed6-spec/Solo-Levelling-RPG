@@ -52,7 +52,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'userId', 'date', 'taskTitle', 'category', 'sessionType', 'phase',
           'plannedMinutes', 'actualFocusedSeconds', 'actualFocusedMinutes',
-          'startedAt', 'endedAt', 'status', 'linkedGoalId', 'linkedGoalTitle',
+          'startedAt', 'endedAt', 'status', 'activityKey', 'linkedGoalId', 'linkedGoalTitle',
           'linkedMissionId', 'linkedQuestId', 'linkedTaskId', 'xpAwarded', 'coinsAwarded'
         ]) &&
         data.id == sessionId &&
@@ -68,8 +68,34 @@ service cloud.firestore {
         data.startedAt is string && data.startedAt.size() <= 40 &&
         data.endedAt is string && data.endedAt.size() <= 40 &&
         data.status in ['completed', 'interrupted'] &&
+        (!('activityKey' in data) || data.activityKey == null || (data.activityKey is string && data.activityKey.size() <= 160)) &&
         data.xpAwarded is number && data.xpAwarded >= 0 && data.xpAwarded <= 150 &&
         data.coinsAwarded is number && data.coinsAwarded >= 0 && data.coinsAwarded <= 45;
+    }
+
+    function isValidFocusAggregate(data, aggId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'version', 'updatedAt',
+          'totalCompletedSeconds', 'totalInterruptedSeconds',
+          'totalCompletedSessions', 'totalInterruptedSessions'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'version', 'updatedAt',
+          'totalCompletedSeconds', 'totalInterruptedSeconds',
+          'totalCompletedSessions', 'totalInterruptedSessions',
+          'daily', 'activities', 'accountedSessionIds'
+        ]) &&
+        data.id == aggId &&
+        data.userId == request.auth.uid &&
+        data.version is number && data.version >= 1 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        data.totalCompletedSeconds is number && data.totalCompletedSeconds >= 0 &&
+        data.totalInterruptedSeconds is number && data.totalInterruptedSeconds >= 0 &&
+        data.totalCompletedSessions is number && data.totalCompletedSessions >= 0 &&
+        data.totalInterruptedSessions is number && data.totalInterruptedSessions >= 0 &&
+        (!('daily' in data) || data.daily is map) &&
+        (!('activities' in data) || data.activities is map) &&
+        (!('accountedSessionIds' in data) || (data.accountedSessionIds is list && data.accountedSessionIds.size() <= 5000));
     }
 
     function isValidUserGoal(data, goalId) {
@@ -144,9 +170,21 @@ service cloud.firestore {
       // Immutable Focus Command Center session ledger (strictly owner-private, anti-manipulation bounds)
       match /focus_sessions/{sessionId} {
         allow get: if isOwner(userId) && isValidId(sessionId);
-        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow list: if isOwner(userId) && isValidId(userId);
         allow create: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(request.resource.data, sessionId);
         allow update, delete: if false;
+      }
+
+      // Running Focus Command Center daily & per-activity aggregate summaries (owner-private)
+      match /focus_aggregates/{aggId} {
+        allow get: if isOwner(userId) && isValidId(aggId);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId) && isValidId(aggId) && isValidFocusAggregate(request.resource.data, aggId);
+        allow update: if isOwner(userId) && isValidId(aggId) &&
+          isValidFocusAggregate(request.resource.data, aggId) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.userId == resource.data.userId;
+        allow delete: if false;
       }
 
       // Owner-private User Goals subcollection (strict ownership, schema, and immutability checks)
@@ -195,16 +233,17 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Direct User-to-Guild index pointer
+    // Direct User-to-Guild index pointer (owner-private read so private guild membership cannot be snooped)
     match /user_guild_indexes/{userId} {
-      allow read: if isSignedIn();
+      allow read: if isOwner(userId) && isValidId(userId);
       allow create: if isSignedIn() && isValidId(userId) && (
         isOwner(userId) ||
         (request.resource.data.guildId is string && isGuildOfficerOrOwner(request.resource.data.guildId))
       );
       allow update: if isSignedIn() && isValidId(userId) && (
         isOwner(userId) ||
-        (resource.data.guildId is string && isGuildOfficerOrOwner(resource.data.guildId))
+        (resource.data.guildId is string && isGuildOfficerOrOwner(resource.data.guildId)) ||
+        (request.resource.data.guildId is string && isGuildOfficerOrOwner(request.resource.data.guildId))
       );
       allow delete: if isSignedIn() && isValidId(userId) && (
         isOwner(userId) ||
@@ -212,15 +251,25 @@ service cloud.firestore {
       );
     }
 
-    // Global invitation lookup index
+    // Global invitation lookup index (secret token get-only; listing/enumeration strictly forbidden)
     match /guild_invites/{inviteCode} {
-      allow read: if isSignedIn();
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
       allow create: if isSignedIn() && isValidId(inviteCode) &&
         request.resource.data.guildId is string &&
+        request.resource.data.status == 'active' &&
+        request.resource.data.usedCount == 0 &&
+        request.resource.data.maxUses is number &&
+        request.resource.data.maxUses >= 1 &&
+        request.resource.data.maxUses <= 50 &&
         isGuildOfficerOrOwner(request.resource.data.guildId);
       allow update: if isSignedIn() && isValidId(inviteCode) && (
         isGuildOfficerOrOwner(resource.data.guildId) ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'status'])
+        (resource.data.status == 'active' &&
+         resource.data.usedCount < resource.data.maxUses &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'status']) &&
+         request.resource.data.usedCount == resource.data.usedCount + 1 &&
+         request.resource.data.status in ['active', 'exhausted'])
       );
       allow delete: if isSignedIn() && isValidId(inviteCode) && isGuildOfficerOrOwner(resource.data.guildId);
     }
@@ -256,57 +305,87 @@ service cloud.firestore {
       );
     }
 
-    // Guilds collection
+    // Guilds collection — STRICT private guild isolation (non-members can NEVER read private guilds)
     match /guilds/{guildId} {
-      // Allow reading public guilds or any guild for signed-in checks (handles missing docs safely)
-      allow get: if isSignedIn() || (resource != null && resource.data.visibility == 'public');
+      allow get: if (resource != null && resource.data.visibility == 'public') ||
+        isGuildMember(guildId) ||
+        isGuildOwner(guildId);
       allow list: if resource.data.visibility == 'public';
 
-      // Creation: must be signed in, ownerId must be caller UID, memberCount must start at 1, valid name & code
+      // Creation: must be signed in, ownerId must be caller UID, memberCount starts at 1, valid name & code
       allow create: if isSignedIn() && isValidId(guildId) &&
         request.resource.data.ownerId == request.auth.uid &&
         request.resource.data.memberCount == 1 &&
+        request.resource.data.maxMembers is number &&
+        request.resource.data.maxMembers >= 5 &&
+        request.resource.data.maxMembers <= 50 &&
         request.resource.data.name is string &&
         request.resource.data.name.size() >= 3 &&
         request.resource.data.name.size() <= 30 &&
         request.resource.data.code is string &&
         request.resource.data.code.size() >= 3 &&
-        request.resource.data.code.size() <= 8;
+        request.resource.data.code.size() <= 8 &&
+        request.resource.data.visibility in ['public', 'private'] &&
+        request.resource.data.joinPolicy in ['open', 'request'];
 
-      // Update: Owner can update settings/ownership, officers can manage non-owner fields,
-      // members can sync XP/mission pointers, joining users can increment memberCount within capacity
+      // Update: Owner manages all fields, officers manage non-owner fields,
+      // members sync mission progress/XP/tier/activity, newly joining members increment memberCount within capacity
       allow update: if isSignedIn() && (
         isGuildOwner(guildId) ||
         (isGuildOfficerOrOwner(guildId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerId', 'ownerName'])) ||
-        (isGuildMember(guildId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'xp', 'level', 'activeMissionId'])) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount']) &&
-         request.resource.data.memberCount <= resource.data.maxMembers &&
-         request.resource.data.memberCount >= 0)
+        (isGuildMember(guildId) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'memberCount', 'xp', 'level', 'bannerStyle',
+           'activeMissionId', 'activeMissionTitle', 'activeMissionProgress',
+           'activeMissionTarget', 'activeMissionUnit', 'activeMissionEndDate', 'lastActivityAt'
+         ])) ||
+        (existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'lastActivityAt']) &&
+         request.resource.data.memberCount == resource.data.memberCount + 1 &&
+         request.resource.data.memberCount <= resource.data.maxMembers)
       );
 
       // Delete: Only owner can disband
       allow delete: if isSignedIn() && isGuildOwner(guildId);
 
-      // Guild members subcollection
+      // Guild members subcollection — strictly members & owner only (never readable by non-members)
       match /members/{memberId} {
-        allow read: if isSignedIn();
-        // User can add themselves as 'owner' ONLY when founding a guild they own, or as 'member' when joining;
-        // officer/owner can add accepted applicants as 'member'
+        allow read: if isSignedIn() && (isGuildMember(guildId) || isGuildOwner(guildId));
+
+        // Founder during guild creation, public-open self-join, verified-invite private join, or officer approval
         allow create: if isSignedIn() && isValidId(memberId) && (
-          (request.auth.uid == memberId && (
-            (request.resource.data.role == 'owner' &&
-             existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
-             getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid) ||
-            request.resource.data.role == 'member'
-          )) ||
+          (request.auth.uid == memberId &&
+           request.resource.data.role == 'owner' &&
+           existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
+           getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid) ||
+          (request.auth.uid == memberId &&
+           request.resource.data.role == 'member' &&
+           exists(/databases/$(database)/documents/guilds/$(guildId)) &&
+           get(/databases/$(database)/documents/guilds/$(guildId)).data.visibility == 'public' &&
+           get(/databases/$(database)/documents/guilds/$(guildId)).data.joinPolicy == 'open') ||
+          (request.auth.uid == memberId &&
+           request.resource.data.role == 'member' &&
+           request.resource.data.inviteCode is string &&
+           exists(/databases/$(database)/documents/guild_invites/$(request.resource.data.inviteCode)) &&
+           get(/databases/$(database)/documents/guild_invites/$(request.resource.data.inviteCode)).data.guildId == guildId &&
+           get(/databases/$(database)/documents/guild_invites/$(request.resource.data.inviteCode)).data.status == 'active' &&
+           get(/databases/$(database)/documents/guild_invites/$(request.resource.data.inviteCode)).data.usedCount <
+             get(/databases/$(database)/documents/guild_invites/$(request.resource.data.inviteCode)).data.maxUses) ||
           (isGuildOfficerOrOwner(guildId) && request.resource.data.role == 'member')
         );
-        // Only owner can promote/demote/transfer; officer can only manage non-owner roles; member can sync own contributions/profile
+
+        // Only owner can promote/demote/transfer; officer manages non-owner roles; member updates own stats/profile/presence
         allow update: if isSignedIn() && (
           isGuildOwner(guildId) ||
           (isGuildOfficerOrOwner(guildId) && request.resource.data.role != 'owner') ||
-          (request.auth.uid == memberId && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['totalContributions', 'displayName', 'rank', 'level', 'avatar', 'equippedFrame']))
+          (request.auth.uid == memberId &&
+           isGuildMember(guildId) &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+             'totalContributions', 'weeklyContributions', 'weeklyWeekId',
+             'lastActiveAt', 'displayName', 'rank', 'level', 'avatar', 'equippedFrame'
+           ]))
         );
+
         // User can leave (delete self), or officer/owner can remove members
         allow delete: if isSignedIn() && (request.auth.uid == memberId || isGuildOfficerOrOwner(guildId));
       }
@@ -314,48 +393,80 @@ service cloud.firestore {
       // Join requests subcollection
       match /join_requests/{requestId} {
         allow read: if isSignedIn() && (request.auth.uid == requestId || isGuildOfficerOrOwner(guildId));
-        allow create: if isSignedIn() && isValidId(requestId) && request.auth.uid == requestId;
+        allow create: if isSignedIn() && isValidId(requestId) &&
+          request.auth.uid == requestId &&
+          exists(/databases/$(database)/documents/guilds/$(guildId)) &&
+          get(/databases/$(database)/documents/guilds/$(guildId)).data.visibility == 'public';
         allow update, delete: if isSignedIn() && (request.auth.uid == requestId || isGuildOfficerOrOwner(guildId));
       }
 
-      // Private invitations subcollection
+      // Private invitations subcollection — officers/owners only for read; joining users may increment usage atomically
       match /invitations/{inviteCode} {
-        allow read: if isSignedIn();
+        allow read: if isSignedIn() && isGuildOfficerOrOwner(guildId);
         allow create, delete: if isSignedIn() && isValidId(inviteCode) && isGuildOfficerOrOwner(guildId);
         allow update: if isSignedIn() && (
           isGuildOfficerOrOwner(guildId) ||
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'status'])
+          (existsAfter(/databases/$(database)/documents/guilds/$(guildId)/members/$(request.auth.uid)) &&
+           resource.data.status == 'active' &&
+           resource.data.usedCount < resource.data.maxUses &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'status']) &&
+           request.resource.data.usedCount == resource.data.usedCount + 1 &&
+           request.resource.data.status in ['active', 'exhausted'])
         );
       }
 
-      // Weekly missions subcollection
+      // Guild Activity Feed subcollection — member-only read, immutable append by guild members
+      match /activity/{eventId} {
+        allow read: if isSignedIn() && (isGuildMember(guildId) || isGuildOwner(guildId));
+        allow create: if isSignedIn() && isValidId(eventId) &&
+          request.resource.data.actorUid == request.auth.uid &&
+          request.resource.data.guildId == guildId &&
+          (isGuildMember(guildId) ||
+           isGuildOwner(guildId) ||
+           (existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
+            getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid));
+        allow update, delete: if false;
+      }
+
+      // Weekly missions subcollection — strictly members & owner only
       match /missions/{missionId} {
-        allow read: if isSignedIn();
-        // Allow officers/owners on existing guilds OR the founder during atomic guild-creation transaction
+        allow read: if isSignedIn() && (isGuildMember(guildId) || isGuildOwner(guildId));
         allow create: if isSignedIn() && isValidId(missionId) && (
           isGuildOfficerOrOwner(guildId) ||
           (existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
            getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.ownerId == request.auth.uid)
         );
-        allow update: if isSignedIn() && (isGuildOfficerOrOwner(guildId) || isGuildMember(guildId));
+        allow update: if isSignedIn() && (
+          isGuildOfficerOrOwner(guildId) ||
+          (isGuildMember(guildId) &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentProgress', 'status', 'completedAt']) &&
+           request.resource.data.currentProgress >= resource.data.currentProgress &&
+           request.resource.data.currentProgress <= resource.data.target)
+        );
         allow delete: if isSignedIn() && isGuildOwner(guildId);
 
-        // Contribution audit log subcollection
+        // Contribution audit log subcollection — member-only read, immutable per-user append
         match /contributions/{contributionId} {
-          allow read: if isSignedIn();
+          allow read: if isSignedIn() && (isGuildMember(guildId) || isGuildOwner(guildId));
           allow create: if isSignedIn() && isValidId(contributionId) &&
             isGuildMember(guildId) &&
-            request.resource.data.userId == request.auth.uid;
-          allow update, delete: if false; // Immutable audit records
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.amount is number &&
+            request.resource.data.amount >= 1 &&
+            request.resource.data.amount <= 50;
+          allow update, delete: if false;
         }
 
-        // Single-claim reward ledger subcollection
+        // Single-claim reward ledger subcollection — member-only read for Vault transparency, immutable single-claim create
         match /claims/{claimUserId} {
-          allow read: if isSignedIn() && request.auth.uid == claimUserId;
+          allow read: if isSignedIn() && (isGuildMember(guildId) || isGuildOwner(guildId));
           allow create: if isSignedIn() && isValidId(claimUserId) &&
             request.auth.uid == claimUserId &&
-            isGuildMember(guildId);
-          allow update, delete: if false; // Immutable single-claim ledger
+            isGuildMember(guildId) &&
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.missionId == missionId &&
+            request.resource.data.guildId == guildId;
+          allow update, delete: if false;
         }
       }
     }

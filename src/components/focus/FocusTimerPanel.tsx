@@ -2,18 +2,22 @@ import React from 'react';
 import {
   FocusActiveTimerState,
   FocusCommandSettings,
+  FocusSelectionUnavailableState,
   FocusSessionMode,
   FocusTargetSelection
 } from '../../types';
 import {
   FOCUS_BREAK_SUGGESTIONS,
   FOCUS_MODE_PRESETS,
+  FocusSelectionResolution,
   computeFocusSessionRewards,
+  deriveFocusSelectionActivityKey,
   formatCountdownMMSS,
   getNextBreakPhase,
   getPhaseLabel
 } from '../../data/focusCommandData';
 import {
+  AlertTriangle,
   CheckCircle2,
   FastForward,
   Pause,
@@ -42,6 +46,9 @@ interface FocusTimerPanelProps {
   onDismissNotification: () => void;
   onOpenSettings: () => void;
   selectedTaskFocusedMinutes?: number;
+  selectionResolution?: FocusSelectionResolution;
+  selectionUnavailableState?: FocusSelectionUnavailableState | null;
+  onClearUnavailableSelection?: () => void;
 }
 
 export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
@@ -60,7 +67,10 @@ export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
   onStartNextFocus,
   onDismissNotification,
   onOpenSettings,
-  selectedTaskFocusedMinutes = 0
+  selectedTaskFocusedMinutes = 0,
+  selectionResolution,
+  selectionUnavailableState,
+  onClearUnavailableSelection
 }) => {
   const phase = activeTimer?.phase || 'focus';
   const status = activeTimer?.status || 'idle';
@@ -90,7 +100,28 @@ export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
       ? `Long Break (${settings.longBreakMinutes}m)`
       : `Short Break (${settings.shortBreakMinutes}m)`;
 
-  const activeTarget = activeTimer?.targetSnapshot || selectedTarget;
+  // Single source of truth: read from live selectionResolution / selectedTarget (never stale break/finished snapshots)
+  const isUnavailable = Boolean(
+    selectionResolution?.isUnavailable || (!selectedTarget && selectionUnavailableState)
+  );
+  const unavailableReason =
+    selectionResolution?.unavailableReason || selectionUnavailableState?.reason || null;
+  const unavailableTitle =
+    selectionResolution?.unavailableTitle || selectionUnavailableState?.title || null;
+  const activeTarget = isUnavailable
+    ? null
+    : selectionResolution
+      ? selectionResolution.displayTarget
+      : selectedTarget;
+  const isCompletedTarget = Boolean(selectionResolution?.isCompleted);
+
+  const startedTarget = isLocked && !isBreakPhase ? activeTimer?.targetSnapshot || null : null;
+  const startedDiffersFromSelection = Boolean(
+    startedTarget &&
+      activeTarget &&
+      deriveFocusSelectionActivityKey(startedTarget) !== deriveFocusSelectionActivityKey(activeTarget)
+  );
+
   const projectedRewards = computeFocusSessionRewards(settings.focusMinutes);
   const pendingNotif = activeTimer?.pendingNotification || null;
 
@@ -209,48 +240,103 @@ export const FocusTimerPanel: React.FC<FocusTimerPanelProps> = ({
 
       {/* Selected Task & Connected Goal Strip */}
       <div className="px-4 sm:px-6 pt-4">
-        <div
-          id="focus-active-target-strip"
-          className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] px-3.5 py-3 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5"
-        >
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
-              <Target className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
-              <span>{activeTarget?.source === 'quest' ? 'Selected Quest' : 'Current Task'}</span>
-              {activeTarget?.source && activeTarget.source !== 'free' && activeTarget.source !== 'quest' && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeTarget.source}</span>
-                </>
+        {isUnavailable ? (
+          <div
+            id="focus-active-target-strip"
+            role="status"
+            className="bg-[#0B0B0E] border border-[#DC2626]/50 rounded-[2px] px-3.5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#EF4444]">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Current Task ·{' '}
+                  {unavailableReason === 'paused'
+                    ? 'Paused'
+                    : unavailableReason === 'archived'
+                      ? 'Archived'
+                      : 'Deleted'}
+                </span>
+              </div>
+              <p
+                id="focus-active-target-title"
+                className="text-sm font-semibold text-[#FAFAFA] leading-snug break-words"
+              >
+                {unavailableTitle && selectionUnavailableState?.source === 'task'
+                  ? `"${unavailableTitle}" is no longer available (${unavailableReason}).`
+                  : `Selected ${selectionUnavailableState?.source || 'task'} is no longer available (${unavailableReason}).`}
+              </p>
+              <p className="text-[11px] text-[#A1A1AA]">
+                Choose another task, quest, or goal from the queue, or clear this notice to run an unlinked focus block.
+              </p>
+            </div>
+            {onClearUnavailableSelection && (
+              <button
+                type="button"
+                onClick={onClearUnavailableSelection}
+                className="min-h-[34px] px-3 py-1.5 bg-[#121216] hover:bg-[#19191F] border border-[#383844] text-[11px] font-mono text-[#FAFAFA] rounded-[2px] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Clear Selection
+              </button>
+            )}
+          </div>
+        ) : (
+          <div
+            id="focus-active-target-strip"
+            className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] px-3.5 py-3 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">
+                <Target className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+                <span>{activeTarget?.source === 'quest' ? 'Selected Quest' : 'Current Task'}</span>
+                {activeTarget?.source && activeTarget.source !== 'free' && activeTarget.source !== 'quest' && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeTarget.source}</span>
+                  </>
+                )}
+                {isCompletedTarget && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#FAFAFA] border border-[#383844] px-1.5 py-0.5 rounded-[2px]">
+                      Completed
+                    </span>
+                  </>
+                )}
+              </div>
+              <p
+                id="focus-active-target-title"
+                className="text-sm font-semibold text-[#FAFAFA] leading-snug break-words"
+              >
+                {activeTarget?.title || 'Select a task, quest, or goal — or start a focused block'}
+              </p>
+              {activeTarget?.connectedGoalTitle && (
+                <p className="text-xs text-[#A1A1AA] leading-snug break-words">
+                  Goal: <span className="text-[#FAFAFA]">{activeTarget.connectedGoalTitle}</span>
+                </p>
+              )}
+              {startedDiffersFromSelection && startedTarget && (
+                <p className="text-[11px] font-mono text-[#A1A1AA] pt-0.5">
+                  Active timer logs to started task: <span className="text-[#FAFAFA]">{startedTarget.title}</span>
+                </p>
               )}
             </div>
-            <p
-              id="focus-active-target-title"
-              className="text-sm font-semibold text-[#FAFAFA] leading-snug break-words"
-            >
-              {activeTarget?.title || 'Select a task, quest, or goal — or start a focused block'}
-            </p>
-            {activeTarget?.connectedGoalTitle && (
-              <p className="text-xs text-[#A1A1AA] leading-snug break-words">
-                Goal: <span className="text-[#FAFAFA]">{activeTarget.connectedGoalTitle}</span>
-              </p>
-            )}
+            <div className="text-[11px] font-mono text-[#A1A1AA] tabular-nums shrink-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-col sm:items-end sm:gap-0.5 pt-0.5">
+              <span>{activeTarget?.category || 'Personal Development'}</span>
+              {activeTarget?.source === 'task' && (activeTarget.estimatedMinutes || selectedTaskFocusedMinutes > 0) && (
+                <span className="text-[#FAFAFA] whitespace-nowrap">
+                  {selectedTaskFocusedMinutes > 0 ? `${selectedTaskFocusedMinutes}m focused` : '0m focused'}
+                  {activeTarget.estimatedMinutes ? ` / ${activeTarget.estimatedMinutes}m est.` : ''}
+                </span>
+              )}
+              {!isBreakPhase && (
+                <span className="text-[#71717A] whitespace-nowrap">
+                  Est. +{projectedRewards.xp} XP · +{projectedRewards.coins} CR
+                </span>
+              )}
+            </div>
           </div>
-          <div className="text-[11px] font-mono text-[#A1A1AA] tabular-nums shrink-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-col sm:items-end sm:gap-0.5 pt-0.5">
-            <span>{activeTarget?.category || 'Personal Development'}</span>
-            {activeTarget?.source === 'task' && (activeTarget.estimatedMinutes || selectedTaskFocusedMinutes > 0) && (
-              <span className="text-[#FAFAFA] whitespace-nowrap">
-                {selectedTaskFocusedMinutes > 0 ? `${selectedTaskFocusedMinutes}m focused` : '0m focused'}
-                {activeTarget.estimatedMinutes ? ` / ${activeTarget.estimatedMinutes}m est.` : ''}
-              </span>
-            )}
-            {!isBreakPhase && (
-              <span className="text-[#71717A] whitespace-nowrap">
-                Est. +{projectedRewards.xp} XP · +{projectedRewards.coins} CR
-              </span>
-            )}
-          </div>
-        </div>
+        )}
         {activeTarget?.source === 'quest' && (
           <p className="mt-1.5 text-[11px] text-[#71717A] leading-snug">
             Focus time logs to your history and goal progress. Daily quests still require your explicit confirmation in Quests.

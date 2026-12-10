@@ -1,4 +1,6 @@
-import { SystemFragment, AppState } from '../types';
+import { SystemFragment, AppState, ThemeMode } from '../types';
+import { STANDARD_FREE_THEMES } from './themesData';
+import { computeBackfilledLifetimeCoinsEarned, countTotalCompletedQuests } from './achievementsData';
 
 // The canonical 100 System Fragments of the ARISE System (#001 - #100)
 export const INITIAL_SYSTEM_FRAGMENTS: SystemFragment[] = [
@@ -1117,277 +1119,952 @@ export const INITIAL_SYSTEM_FRAGMENTS: SystemFragment[] = [
   }
 ];
 
-// Helper to evaluate and unlock fragments based on application state
-export function evaluateSystemFragments(state: AppState): {
+export const FRAGMENT_CATEGORIES = [
+  'All',
+  'Discipline',
+  'Strength',
+  'Knowledge',
+  'Spirit',
+  'Mastery',
+  'Legacy'
+] as const;
+
+export type FragmentCategoryFilter = (typeof FRAGMENT_CATEGORIES)[number];
+export type FragmentStatusFilter = 'all' | 'unlocked' | 'locked';
+
+export interface SystemFragmentStats {
+  fragments: SystemFragment[];
+  totalCount: number;
+  foundCount: number;
+  lockedCount: number;
+  synthesisPercent: number;
+  byCategory: Record<SystemFragment['category'], { total: number; found: number; locked: number }>;
+}
+
+export interface FragmentProgressInfo {
+  current: number;
+  target: number;
+  unit: string;
+  label: string;
+  percent: number;
+}
+
+const CANONICAL_BY_NUMBER = new Map<number, SystemFragment>(
+  INITIAL_SYSTEM_FRAGMENTS.map((f) => [f.number, f])
+);
+
+/**
+ * Single source of truth for whether a System Fragment is discovered.
+ * Treats undefined, null, empty/whitespace strings, and non-strings as locked (never phantom-discovered).
+ */
+export function isFragmentDiscovered(
+  frag: Pick<SystemFragment, 'discoveryDate'> | null | undefined
+): boolean {
+  return typeof frag?.discoveryDate === 'string' && frag.discoveryDate.trim().length > 0;
+}
+
+function sanitizeDiscoveryDate(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function getLocalTodayDateKey(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Normalizes any persisted or partial fragment array against the canonical 100-fragment catalog (#001-#100).
+ * - Preserves every valid discovered `discoveryDate` (never loses or resets discovered records).
+ * - Guarantees canonical `id`, `number`, `name`, `description`, `hint`, `rarity`, `category`, `icon`.
+ * - Normalizes locked fragments strictly to `discoveryDate: null` (Firestore-safe, never `undefined` or `""`).
+ */
+export function normalizeSystemFragments(
+  rawFragments?: SystemFragment[] | null
+): SystemFragment[] {
+  const rawByNumber = new Map<number, SystemFragment>();
+  const rawById = new Map<string, SystemFragment>();
+
+  if (Array.isArray(rawFragments)) {
+    for (const item of rawFragments) {
+      if (!item || typeof item !== 'object') continue;
+      const num = Number(item.number);
+      const cleanDate = sanitizeDiscoveryDate(item.discoveryDate);
+
+      if (Number.isInteger(num) && num >= 1 && num <= INITIAL_SYSTEM_FRAGMENTS.length) {
+        const prev = rawByNumber.get(num);
+        if (!prev || (!sanitizeDiscoveryDate(prev.discoveryDate) && cleanDate)) {
+          rawByNumber.set(num, item);
+        }
+      }
+      if (typeof item.id === 'string' && item.id.trim().length > 0) {
+        const prev = rawById.get(item.id);
+        if (!prev || (!sanitizeDiscoveryDate(prev.discoveryDate) && cleanDate)) {
+          rawById.set(item.id, item);
+        }
+      }
+    }
+  }
+
+  return INITIAL_SYSTEM_FRAGMENTS.map((canonical) => {
+    const existing = rawByNumber.get(canonical.number) || rawById.get(canonical.id);
+    const discoveryDate = sanitizeDiscoveryDate(existing?.discoveryDate);
+    return {
+      ...canonical,
+      discoveryDate
+    };
+  });
+}
+
+/**
+ * Monotonic union merge of two fragment lists (e.g. cloud + local for the same user).
+ * An already discovered fragment NEVER re-locks; if discovered in both, keeps the earliest valid date.
+ */
+export function mergeSystemFragments(
+  primary?: SystemFragment[] | null,
+  secondary?: SystemFragment[] | null
+): SystemFragment[] {
+  const normA = normalizeSystemFragments(primary);
+  const normB = normalizeSystemFragments(secondary);
+
+  return normA.map((fragA, idx) => {
+    const fragB = normB[idx];
+    const dateA = sanitizeDiscoveryDate(fragA.discoveryDate);
+    const dateB = sanitizeDiscoveryDate(fragB?.discoveryDate);
+
+    let mergedDate: string | null = dateA || dateB || null;
+    if (dateA && dateB) {
+      mergedDate = dateA <= dateB ? dateA : dateB;
+    }
+
+    return {
+      ...fragA,
+      discoveryDate: mergedDate
+    };
+  });
+}
+
+/**
+ * Single source of truth for all fragment counts (Vault header, tab badge, synthesis %, Found/Locked buttons, categories).
+ */
+export function getSystemFragmentStats(rawFragments?: SystemFragment[] | null): SystemFragmentStats {
+  const fragments = normalizeSystemFragments(rawFragments);
+  const totalCount = fragments.length;
+
+  const byCategory: SystemFragmentStats['byCategory'] = {
+    Discipline: { total: 0, found: 0, locked: 0 },
+    Strength: { total: 0, found: 0, locked: 0 },
+    Knowledge: { total: 0, found: 0, locked: 0 },
+    Spirit: { total: 0, found: 0, locked: 0 },
+    Mastery: { total: 0, found: 0, locked: 0 },
+    Legacy: { total: 0, found: 0, locked: 0 }
+  };
+
+  let foundCount = 0;
+  for (const frag of fragments) {
+    const bucket = byCategory[frag.category];
+    bucket.total += 1;
+    if (isFragmentDiscovered(frag)) {
+      foundCount += 1;
+      bucket.found += 1;
+    } else {
+      bucket.locked += 1;
+    }
+  }
+
+  const lockedCount = Math.max(0, totalCount - foundCount);
+  const synthesisPercent = totalCount > 0 ? Math.round((foundCount / totalCount) * 100) : 0;
+
+  return {
+    fragments,
+    totalCount,
+    foundCount,
+    lockedCount,
+    synthesisPercent,
+    byCategory
+  };
+}
+
+/**
+ * Unified filter function combining Status (`all` | `unlocked` | `locked`), Category, and Search query
+ * (supports title, `#number` padded or unpadded like `#5` / `#05` / `#005`, `fragment 5`, keywords, hint, category, and rarity).
+ */
+export function filterSystemFragments(
+  rawFragments: SystemFragment[] | null | undefined,
+  options: {
+    status: FragmentStatusFilter;
+    category: string;
+    searchQuery: string;
+  }
+): SystemFragment[] {
+  const fragments = normalizeSystemFragments(rawFragments);
+  const { status, category, searchQuery } = options;
+  const trimmed = (searchQuery || '').trim().toLowerCase();
+
+  // Detect explicit `#number` or `fragment #number` queries (e.g., "#5", "#05", "#005", "fragment #24", "fragment 24")
+  const explicitHashMatch = trimmed.match(/^(?:fragment\s*)?#(\d{1,3})$/i);
+  const explicitFragNumMatch = trimmed.match(/^fragment\s+(\d{1,3})$/i);
+  const pureDigitsMatch = trimmed.match(/^(\d{1,3})$/);
+
+  return fragments.filter((f) => {
+    const unlocked = isFragmentDiscovered(f);
+    if (status === 'unlocked' && !unlocked) return false;
+    if (status === 'locked' && unlocked) return false;
+    if (category && category !== 'All' && f.category !== category) return false;
+
+    if (!trimmed) return true;
+
+    const paddedNum = f.number.toString().padStart(3, '0');
+    const numHashPadded = `#${paddedNum}`;
+    const numHashRaw = `#${f.number}`;
+    const fragLabelPadded = `fragment #${paddedNum}`;
+    const fragLabelRaw = `fragment #${f.number}`;
+
+    if (explicitHashMatch) {
+      const digits = explicitHashMatch[1];
+      const parsed = parseInt(digits, 10);
+      // Match exact number (#5 -> #005, #05 -> #005) OR padded prefix (#05 -> #050..#059)
+      return f.number === parsed || paddedNum.startsWith(digits);
+    }
+
+    if (explicitFragNumMatch) {
+      const digits = explicitFragNumMatch[1];
+      const parsed = parseInt(digits, 10);
+      return f.number === parsed || paddedNum.startsWith(digits);
+    }
+
+    const nameLower = (f.name || '').toLowerCase();
+    const descLower = (f.description || '').toLowerCase();
+    const hintLower = (f.hint || '').toLowerCase();
+    const categoryLower = (f.category || '').toLowerCase();
+    const rarityLower = (f.rarity || '').toLowerCase();
+    const statusLabel = unlocked ? 'found discovered unlocked' : 'locked encrypted';
+
+    if (pureDigitsMatch) {
+      const parsed = parseInt(pureDigitsMatch[1], 10);
+      if (f.number === parsed || paddedNum.includes(pureDigitsMatch[1])) {
+        return true;
+      }
+      // Also allow numeric keywords inside title/hint/description (e.g. "100", "500", "365")
+      return (
+        nameLower.includes(trimmed) ||
+        hintLower.includes(trimmed) ||
+        descLower.includes(trimmed)
+      );
+    }
+
+    return (
+      nameLower.includes(trimmed) ||
+      descLower.includes(trimmed) ||
+      hintLower.includes(trimmed) ||
+      categoryLower.includes(trimmed) ||
+      rarityLower.includes(trimmed) ||
+      statusLabel.includes(trimmed) ||
+      numHashPadded.includes(trimmed) ||
+      numHashRaw === trimmed ||
+      fragLabelPadded.includes(trimmed) ||
+      fragLabelRaw.includes(trimmed)
+    );
+  });
+}
+
+// --- Internal Real-Data Metrics Aggregator (Shared by Evaluator & Live Progress Hints) ---
+
+interface FragmentMetrics {
+  level: number;
+  coins: number;
+  lifetimeCoins: number;
+  maxStreak: number;
+  totalWorkouts: number;
+  totalPushups: number;
+  totalPullups: number;
+  totalSquats: number;
+  totalKm: number;
+  totalCalories: number;
+  totalLearningMinutes: number;
+  totalStudyAndFocusMinutes: number;
+  totalStudyAndFocusHours: number;
+  totalStudySessions: number;
+  maxSingleDayDeepWorkHours: number;
+  hasTimedFocus25Plus: boolean;
+  hasMidnightSession: boolean;
+  hasDawnSessionOrTahajjud: boolean;
+  hasFajrLogged: boolean;
+  hasFullFivePrayersDay: boolean;
+  longestFivePrayerStreak: number;
+  quranDays: number;
+  adhkarDays: number;
+  hasFridayWorship: boolean;
+  hasCompletedQuest: boolean;
+  hasClearedAllBeforeEvening: boolean;
+  hasCompletedLowEnergyQuest: boolean;
+  hasRecoveryHabit: boolean;
+  hasContentMilestone: boolean;
+  contentCompletedCount: number;
+  hasPracticeExam: boolean;
+  physicsSessions: number;
+  chemistrySessions: number;
+  mathSessions: number;
+  totalBossVictories: number;
+  lifeReflectionCount: number;
+  hasConfiguredLifeCalendar: boolean;
+  openedCratesCount: number;
+  hasOpenedEpicOrLegendaryCrate: boolean;
+  founderClaimed: boolean;
+  equippedFrame: string | undefined;
+  themeMode: ThemeMode | undefined;
+  hasPremiumThemeUnlockedOrEquipped: boolean;
+}
+
+function getLocalHourFromIso(iso?: string | null): number | null {
+  if (!iso || typeof iso !== 'string') return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.getHours();
+}
+
+function isLateNightHour(hour: number | null): boolean {
+  return hour !== null && (hour >= 22 || hour < 4);
+}
+
+function isPreDawnHour(hour: number | null): boolean {
+  return hour !== null && hour >= 0 && hour < 6;
+}
+
+function computeLongestConsecutiveDateStreak(dates: string[]): number {
+  const uniqueSorted = Array.from(new Set(dates.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))).sort();
+  if (uniqueSorted.length === 0) return 0;
+
+  let best = 1;
+  let current = 1;
+  for (let i = 1; i < uniqueSorted.length; i++) {
+    const prevMs = Date.parse(`${uniqueSorted[i - 1]}T12:00:00Z`);
+    const currMs = Date.parse(`${uniqueSorted[i]}T12:00:00Z`);
+    const diffDays = Math.round((currMs - prevMs) / 86_400_000);
+    if (diffDays === 1) {
+      current += 1;
+      if (current > best) best = current;
+    } else if (diffDays > 1) {
+      current = 1;
+    }
+  }
+  return best;
+}
+
+function computeFragmentMetrics(state: AppState, now: Date = new Date()): FragmentMetrics {
+  const todayStr = getLocalTodayDateKey(now);
+  const currentHour = now.getHours();
+
+  const level = Math.max(1, Number(state.character?.level) || 1);
+  const coins = Math.max(0, Number(state.character?.coins) || 0);
+  const lifetimeCoins = Math.max(coins, computeBackfilledLifetimeCoinsEarned(state));
+  const currentStreak = Math.max(0, Number(state.streak?.currentStreak) || 0);
+  const longestStreak = Math.max(0, Number(state.streak?.longestStreak) || 0);
+  const maxStreak = Math.max(currentStreak, longestStreak);
+
+  const fitnessLogs = Array.isArray(state.fitnessLogs) ? state.fitnessLogs : [];
+  const learningLogs = Array.isArray(state.learningLogs) ? state.learningLogs : [];
+  const businessLogs = Array.isArray(state.businessLogs) ? state.businessLogs : [];
+  const faithLogs = Array.isArray(state.faithLogs) ? state.faithLogs : [];
+  const focusSessions = (state.focusCommand?.sessions || []).filter(
+    (s) => s && s.phase === 'focus' && s.status === 'completed'
+  );
+  const liveQuests = Array.isArray(state.quests) ? state.quests : [];
+  const personalTasks = Array.isArray(state.dailyPlan?.tasks) ? state.dailyPlan.tasks : [];
+  const archiveEntries = Object.entries(state.lifeHistoryArchive || {});
+  const crateHistory = Array.isArray(state.crateHistory) ? state.crateHistory : [];
+  const crateClaims = Array.isArray(state.crateClaims) ? state.crateClaims : [];
+  const missions = Array.isArray(state.missions) ? state.missions : [];
+
+  // Deduplicated real completed quests (live non-cancelled + historical archive)
+  const completedQuestRecords: Array<{ id: string; text: string; date: string; category: string }> = [];
+  const seenQuestIds = new Set<string>();
+  for (const q of liveQuests) {
+    if (q && q.completed && q.status !== 'cancelled') {
+      seenQuestIds.add(q.id);
+      completedQuestRecords.push({
+        id: q.id || '',
+        text: q.text || '',
+        date: q.date || todayStr,
+        category: String(q.category || '')
+      });
+    }
+  }
+  for (const [archDate, arch] of archiveEntries) {
+    for (const q of arch?.completedQuests || []) {
+      if (q && q.id && !seenQuestIds.has(q.id)) {
+        seenQuestIds.add(q.id);
+        completedQuestRecords.push({
+          id: q.id,
+          text: q.text || '',
+          date: archDate,
+          category: String(q.category || '')
+        });
+      }
+    }
+  }
+
+  const totalCompletedQuests = countTotalCompletedQuests(state);
+  const hasCompletedQuest = totalCompletedQuests > 0;
+
+  // Fitness metrics
+  const totalWorkouts = fitnessLogs.length;
+  const totalPushups = fitnessLogs.reduce((sum, l) => sum + Math.max(0, Number(l.pushups) || 0), 0);
+  const totalPullups = fitnessLogs.reduce((sum, l) => sum + Math.max(0, Number(l.pullups) || 0), 0);
+  const totalSquats = fitnessLogs.reduce((sum, l) => sum + Math.max(0, Number(l.squats) || 0), 0);
+  const totalKm = fitnessLogs.reduce((sum, l) => sum + Math.max(0, Number(l.runKm) || 0), 0);
+  const totalCalories = fitnessLogs.reduce((sum, l) => sum + Math.max(0, Number(l.calories) || 0), 0);
+
+  // Study & Focus metrics
+  const totalLearningMinutes = learningLogs.reduce(
+    (sum, l) => sum + Math.max(0, Number(l.durationMinutes) || 0),
+    0
+  );
+  const totalFocusMinutes = focusSessions.reduce(
+    (sum, s) =>
+      sum +
+      Math.max(
+        0,
+        typeof s.actualFocusedMinutes === 'number' && s.actualFocusedMinutes > 0
+          ? s.actualFocusedMinutes
+          : Math.round((Number(s.actualFocusedSeconds) || 0) / 60)
+      ),
+    0
+  );
+  const totalStudyAndFocusMinutes = totalLearningMinutes + totalFocusMinutes;
+  const totalStudyAndFocusHours = totalStudyAndFocusMinutes / 60;
+
+  const hasTimedFocus25Plus =
+    focusSessions.some(
+      (s) =>
+        (Number(s.actualFocusedMinutes) || 0) >= 25 ||
+        (Number(s.actualFocusedSeconds) || 0) >= 25 * 60
+    ) ||
+    learningLogs.some((l) => (Number(l.durationMinutes) || 0) >= 25) ||
+    totalLearningMinutes >= 25;
+
+  // Deep work hours per single day (businessLogs + completed focus sessions on same date)
+  const deepWorkByDate = new Map<string, number>();
+  for (const b of businessLogs) {
+    const d = b.date || todayStr;
+    deepWorkByDate.set(d, (deepWorkByDate.get(d) || 0) + Math.max(0, Number(b.deepWorkHours) || 0));
+  }
+  for (const s of focusSessions) {
+    const d = s.date || todayStr;
+    const hrs = Math.max(0, (Number(s.actualFocusedSeconds) || 0) / 3600);
+    deepWorkByDate.set(d, (deepWorkByDate.get(d) || 0) + hrs);
+  }
+  let maxSingleDayDeepWorkHours = 0;
+  for (const hrs of deepWorkByDate.values()) {
+    if (hrs > maxSingleDayDeepWorkHours) maxSingleDayDeepWorkHours = hrs;
+  }
+
+  // Late-night (#011) & pre-dawn (#028) sessions
+  const journeyReflections = Array.isArray(state.personalJourney?.reflections)
+    ? state.personalJourney.reflections
+    : [];
+  const journeyMemories = Array.isArray(state.personalJourney?.memories)
+    ? state.personalJourney.memories
+    : [];
+
+  const hasMidnightSession =
+    focusSessions.some(
+      (s) => isLateNightHour(getLocalHourFromIso(s.startedAt)) || isLateNightHour(getLocalHourFromIso(s.endedAt))
+    ) ||
+    journeyReflections.some((r) => isLateNightHour(getLocalHourFromIso(r.savedAt))) ||
+    journeyMemories.some((m) => isLateNightHour(getLocalHourFromIso(m.createdAt)));
+
+  const hasDawnSessionOrTahajjud =
+    faithLogs.some(
+      (l) => Boolean(l.prayers?.fajr) && ((Number(l.quranPages) || 0) > 0 || (Number(l.dhikrCount) || 0) > 0)
+    ) ||
+    focusSessions.some((s) => isPreDawnHour(getLocalHourFromIso(s.startedAt))) ||
+    journeyReflections.some((r) => isPreDawnHour(getLocalHourFromIso(r.savedAt))) ||
+    completedQuestRecords.some((q) => /tahajjud|vigil|qiyam|pre-dawn/i.test(`${q.id} ${q.text}`)) ||
+    personalTasks.some((t) => t.completed && /tahajjud|vigil|qiyam|pre-dawn/i.test(t.title || ''));
+
+  // Faith & Spirit metrics
+  const hasFajrLogged = faithLogs.some((l) => Boolean(l.prayers?.fajr));
+  const fullFivePrayerDates: string[] = [];
+  const quranDateSet = new Set<string>();
+  const adhkarDateSet = new Set<string>();
+  let hasFridayWorship = false;
+
+  for (const l of faithLogs) {
+    const p = l.prayers;
+    const allFive = Boolean(p?.fajr && p?.dhuhr && p?.asr && p?.maghrib && p?.isha);
+    if (allFive && l.date) {
+      fullFivePrayerDates.push(l.date);
+    }
+    if ((Number(l.quranPages) || 0) > 0 && l.date) {
+      quranDateSet.add(l.date);
+    }
+    if ((Number(l.dhikrCount) || 0) > 0 && l.date) {
+      adhkarDateSet.add(l.date);
+    }
+    if (l.date && /^\d{4}-\d{2}-\d{2}$/.test(l.date)) {
+      const dayOfWeek = new Date(`${l.date}T12:00:00`).getDay();
+      if (dayOfWeek === 5 && (p?.dhuhr || allFive)) {
+        hasFridayWorship = true;
+      }
+    }
+  }
+
+  for (const q of completedQuestRecords) {
+    const combined = `${q.id} ${q.text}`.toLowerCase();
+    if (combined.includes('quran')) quranDateSet.add(q.date);
+    if (combined.includes('adhkar') || combined.includes('dhikr')) adhkarDateSet.add(q.date);
+    if (/friday|jummah|jumuah|kahf/.test(combined)) hasFridayWorship = true;
+  }
+
+  const worshipStreaks = state.questPlanner?.worshipStreaks || {};
+  const longestFivePrayerStreak = Math.max(
+    computeLongestConsecutiveDateStreak(fullFivePrayerDates),
+    Math.max(0, Number(worshipStreaks['Salah']) || 0)
+  );
+  const quranDays = Math.max(quranDateSet.size, Math.max(0, Number(worshipStreaks['Quran']) || 0));
+  const adhkarDays = Math.max(adhkarDateSet.size, Math.max(0, Number(worshipStreaks['Adhkar']) || 0));
+  const hasFullFivePrayersDay = fullFivePrayerDates.length > 0;
+
+  // Discipline special quests (#019, #038, #040)
+  const recoveryRegex = /cold|shower|recovery|mobility|foam|rest day|ice bath|sleep|hydrat|stretch/i;
+  const hasRecoveryHabit =
+    completedQuestRecords.some(
+      (q) => q.id.includes('_sleep') || q.id.includes('_nutrition') || recoveryRegex.test(q.text)
+    ) ||
+    personalTasks.some((t) => t.completed && recoveryRegex.test(`${t.title || ''} ${t.description || ''}`)) ||
+    fitnessLogs.some((l) => recoveryRegex.test(l.notes || ''));
+
+  const todayActiveQuests = liveQuests.filter((q) => q.date === todayStr && q.status !== 'cancelled');
+  const todayCompletedCount = todayActiveQuests.filter((q) => q.completed).length;
+  const hasClearedAllBeforeEvening =
+    todayActiveQuests.length > 0 &&
+    todayCompletedCount === todayActiveQuests.length &&
+    currentHour < 18;
+
+  const isLowEnergyState =
+    state.questPlanner?.energyLevel === 'low' ||
+    (typeof state.character?.energy === 'number' && state.character.energy <= 20) ||
+    state.personalJourney?.dayContexts?.[todayStr]?.mode === 'difficult';
+  const hasCompletedLowEnergyQuest = todayCompletedCount > 0 && isLowEnergyState;
+
+  // Knowledge & STEM subject counts (#027, #041, #042, #043, #058, #067)
+  const studyItemsText: string[] = [
+    ...learningLogs.map((l) => `${l.title || ''} ${l.notes || ''} ${l.type || ''}`),
+    ...focusSessions.map((s) => `${s.taskTitle || ''} ${s.category || ''}`),
+    ...completedQuestRecords
+      .filter(
+        (q) =>
+          q.id.includes('hsc') ||
+          q.category === 'Knowledge' ||
+          q.category === 'Intelligence' ||
+          /study|physics|chem|math|exam|revision|syllabus|calculus/i.test(q.text)
+      )
+      .map((q) => q.text)
+  ];
+
+  const totalStudySessions =
+    learningLogs.length +
+    focusSessions.filter((s) => /academic|study|programming|hsc/i.test(`${s.category || ''} ${s.taskTitle || ''}`)).length +
+    completedQuestRecords.filter((q) => q.id.includes('hsc')).length;
+
+  let physicsSessions = 0;
+  let chemistrySessions = 0;
+  let mathSessions = 0;
+  let hasPracticeExam = false;
+
+  for (const rawText of studyItemsText) {
+    const t = rawText.toLowerCase();
+    if (/\bphysics\b|mechanics|kinematics|electromagnet|thermodynam|optics/.test(t)) {
+      physicsSessions += 1;
+    }
+    if (/\bchem(?:istry)?\b|stoichiometry|organic|equilibrium|molecule/.test(t)) {
+      chemistrySessions += 1;
+    }
+    if (/\bmath(?:ematics|s)?\b|calculus|algebra|geometry|trigonometry|vectors|integral/.test(t)) {
+      mathSessions += 1;
+    }
+    if (/past\s*(?:exam|paper)|mock\s*(?:test|exam|paper)|practice\s*(?:exam|paper|test)|model\s*test|timed\s*exam|exam\s*paper/.test(t)) {
+      hasPracticeExam = true;
+    }
+  }
+
+  // Content / Creator milestones (#023, #047)
+  const contentRegex = /content|video|youtube|script|code|coding|publish|blog|design|freelance|contest|release|edit/i;
+  const creatorMission = missions.find((m) => m.id === 'creator');
+  const creatorMissionCount =
+    Math.max(0, Number(creatorMission?.stats?.videosCreated) || 0) +
+    Math.max(0, Number(creatorMission?.stats?.videosPublished) || 0) +
+    Math.max(0, Number(creatorMission?.stats?.scriptsWritten) || 0) +
+    Math.max(0, Number(creatorMission?.stats?.contestsSubmitted) || 0);
+
+  const businessTasksTotal = businessLogs.reduce(
+    (sum, b) => sum + Math.max(0, Number(b.completedTasksCount) || 0),
+    0
+  );
+  const contentQuestsCount = completedQuestRecords.filter(
+    (q) => q.id.includes('content') || q.id.includes('creator') || q.category === 'Business' || contentRegex.test(q.text)
+  ).length;
+  const contentPersonalTasksCount = personalTasks.filter(
+    (t) => t.completed && contentRegex.test(`${t.title || ''} ${t.category || ''}`)
+  ).length;
+
+  const contentCompletedCount = Math.max(
+    creatorMissionCount,
+    businessTasksTotal + contentQuestsCount + contentPersonalTasksCount
+  );
+  const hasContentMilestone =
+    contentCompletedCount >= 1 ||
+    businessLogs.some((b) => (Number(b.deepWorkHours) || 0) > 0 || (Number(b.completedTasksCount) || 0) > 0);
+
+  // Boss victories (#008, #046, #059, #075, #087, #092)
+  const bossVictoryKeys = new Set<string>();
+  for (const c of crateClaims) {
+    if (c && typeof c.claimKey === 'string' && c.claimKey.startsWith('legendary_boss_')) {
+      bossVictoryKeys.add(c.claimKey);
+    }
+  }
+  if (state.bossBattle?.completed) {
+    const currentBossKey = `legendary_boss_${state.bossBattle.weekStartDate || todayStr.slice(0, 7)}`;
+    bossVictoryKeys.add(currentBossKey);
+  }
+  const completedMissionBosses = missions.filter((m) => Boolean(m.bossBattle?.completed)).length;
+  const totalBossVictories = bossVictoryKeys.size + completedMissionBosses;
+
+  // Life Calendar & Reflections (#020, #055)
+  const reflectionDateKeys = new Set<string>();
+  for (const [d, txt] of Object.entries(state.lifeReflections || {})) {
+    if (typeof txt === 'string' && txt.trim().length > 0) reflectionDateKeys.add(d);
+  }
+  for (const [d, arch] of archiveEntries) {
+    if (typeof arch?.reflection === 'string' && arch.reflection.trim().length > 0) {
+      reflectionDateKeys.add(d);
+    }
+  }
+  for (const r of journeyReflections) {
+    if (r?.date) reflectionDateKeys.add(r.date);
+  }
+  const lifeReflectionCount = reflectionDateKeys.size;
+  const birthDate = state.lifeCalendarSettings?.birthDate || state.character?.birthDate || '';
+  const hasConfiguredLifeCalendar =
+    typeof birthDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(birthDate.trim());
+
+  // Supply Caches (#024, #057)
+  const openedCratesCount = crateHistory.length;
+  const hasOpenedEpicOrLegendaryCrate = crateHistory.some(
+    (r) => r.crateId === 'chest_epic' || r.crateId === 'chest_legendary'
+  );
+
+  // Vault Themes & Cosmetics (#029, #039, #069-#073)
+  const themeMode = state.settings?.themeMode;
+  const unlockedThemes = Array.isArray(state.character?.unlockedThemes)
+    ? state.character.unlockedThemes
+    : [];
+  const hasPremiumThemeUnlockedOrEquipped =
+    (Boolean(themeMode) && !STANDARD_FREE_THEMES.includes(themeMode as ThemeMode)) ||
+    unlockedThemes.some((t) => Boolean(t) && !STANDARD_FREE_THEMES.includes(t as ThemeMode));
+
+  return {
+    level,
+    coins,
+    lifetimeCoins,
+    maxStreak,
+    totalWorkouts,
+    totalPushups,
+    totalPullups,
+    totalSquats,
+    totalKm,
+    totalCalories,
+    totalLearningMinutes,
+    totalStudyAndFocusMinutes,
+    totalStudyAndFocusHours,
+    totalStudySessions,
+    maxSingleDayDeepWorkHours,
+    hasTimedFocus25Plus,
+    hasMidnightSession,
+    hasDawnSessionOrTahajjud,
+    hasFajrLogged,
+    hasFullFivePrayersDay,
+    longestFivePrayerStreak,
+    quranDays,
+    adhkarDays,
+    hasFridayWorship,
+    hasCompletedQuest,
+    hasClearedAllBeforeEvening,
+    hasCompletedLowEnergyQuest,
+    hasRecoveryHabit,
+    hasContentMilestone,
+    contentCompletedCount,
+    hasPracticeExam,
+    physicsSessions,
+    chemistrySessions,
+    mathSessions,
+    totalBossVictories,
+    lifeReflectionCount,
+    hasConfiguredLifeCalendar,
+    openedCratesCount,
+    hasOpenedEpicOrLegendaryCrate,
+    founderClaimed: Boolean(state.founderClaimed),
+    equippedFrame: state.character?.equippedFrame,
+    themeMode,
+    hasPremiumThemeUnlockedOrEquipped
+  };
+}
+
+function checkFragmentCondition(
+  fragNumber: number,
+  m: FragmentMetrics,
+  discoveredCount: number
+): boolean {
+  switch (fragNumber) {
+    case 1: return m.founderClaimed;
+    case 2: return m.totalWorkouts >= 1;
+    case 3: return m.hasCompletedQuest;
+    case 4: return m.hasFajrLogged;
+    case 5: return m.hasTimedFocus25Plus;
+    case 6: return m.totalPushups >= 100;
+    case 7: return m.maxStreak >= 7;
+    case 8: return m.totalBossVictories >= 1;
+    case 9: return m.hasFullFivePrayersDay;
+    case 10: return m.totalStudyAndFocusMinutes >= 100;
+    case 11: return m.hasMidnightSession;
+    case 12: return m.totalStudyAndFocusMinutes >= 500;
+    case 13: return m.lifetimeCoins >= 1000;
+    case 14: return m.maxStreak >= 14;
+    case 15: return m.totalKm >= 10;
+    case 16: return m.quranDays >= 7;
+    case 17: return m.maxSingleDayDeepWorkHours >= 4;
+    case 18: return m.level >= 10;
+    case 19: return m.hasRecoveryHabit;
+    case 20: return m.hasConfiguredLifeCalendar;
+    case 21: return m.totalSquats >= 100;
+    case 22: return m.hasFridayWorship;
+    case 23: return m.hasContentMilestone;
+    case 24: return m.openedCratesCount >= 1;
+    case 25: return m.maxStreak >= 25;
+    case 26: return m.totalPullups >= 50;
+    case 27: return m.totalStudySessions >= 10;
+    case 28: return m.hasDawnSessionOrTahajjud;
+    case 29: return m.hasPremiumThemeUnlockedOrEquipped;
+    case 30: return m.maxStreak >= 30;
+    case 31: return m.totalCalories >= 3000;
+    case 32: return m.totalWorkouts >= 50;
+    case 33: return m.totalStudyAndFocusHours >= 100;
+    case 34: return m.lifetimeCoins >= 5000;
+    case 35: return m.level >= 20;
+    case 36: return m.adhkarDays >= 14;
+    case 37: return m.totalKm >= 42;
+    case 38: return m.hasClearedAllBeforeEvening;
+    case 39: return Boolean(m.equippedFrame && m.equippedFrame !== 'frame_default');
+    case 40: return m.hasCompletedLowEnergyQuest;
+    case 41: return m.physicsSessions >= 10;
+    case 42: return m.chemistrySessions >= 10;
+    case 43: return m.mathSessions >= 10;
+    case 44: return m.totalPushups >= 500;
+    case 45: return m.maxStreak >= 45;
+    case 46: return m.totalBossVictories >= 2;
+    case 47: return m.contentCompletedCount >= 5;
+    case 48: return m.longestFivePrayerStreak >= 30;
+    case 49: return m.totalPullups >= 200;
+    case 50: return discoveredCount >= 49;
+    case 51: return m.level >= 40;
+    case 52: return m.maxStreak >= 60;
+    case 53: return m.totalWorkouts >= 100;
+    case 54: return m.totalPushups >= 1000;
+    case 55: return m.lifeReflectionCount >= 10;
+    case 56: return m.totalKm >= 100;
+    case 57: return m.hasOpenedEpicOrLegendaryCrate;
+    case 58: return m.hasPracticeExam;
+    case 59: return m.totalBossVictories >= 5;
+    case 60: return m.maxStreak >= 75;
+    case 61: return m.quranDays >= 30;
+    case 62: return m.lifetimeCoins >= 10000;
+    case 63: return m.level >= 50;
+    case 64: return m.maxStreak >= 90;
+    case 65: return m.totalCalories >= 10000;
+    case 66: return m.totalPullups >= 500;
+    case 67: return m.physicsSessions >= 20 && m.chemistrySessions >= 20 && m.mathSessions >= 20;
+    case 68: return m.totalStudyAndFocusHours >= 1000;
+    case 69: return m.themeMode === 'emerald-matrix';
+    case 70: return m.themeMode === 'crimson-protocol' || m.equippedFrame === 'frame_crimson_knight';
+    case 71: return m.themeMode === 'gold-commander' || m.equippedFrame === 'frame_commander';
+    case 72: return m.themeMode === 'arctic-ghost';
+    case 73: return m.themeMode === 'obsidian-elite';
+    case 74: return m.maxStreak >= 100;
+    case 75: return m.totalBossVictories >= 10;
+    case 76: return m.level >= 70;
+    case 77: return m.totalPushups >= 2500;
+    case 78: return m.totalKm >= 250;
+    case 79: return m.maxStreak >= 120;
+    case 80: return discoveredCount >= 79;
+    case 81: return m.maxStreak >= 150;
+    case 82: return m.totalWorkouts >= 200;
+    case 83: return m.level >= 85;
+    case 84: return m.totalPushups >= 5000;
+    case 85: return m.totalPullups >= 1000;
+    case 86: return m.totalKm >= 500;
+    case 87: return m.totalBossVictories >= 20;
+    case 88: return m.maxStreak >= 180;
+    case 89: return m.level >= 100;
+    case 90: return discoveredCount >= 89;
+    case 91: return m.maxStreak >= 200;
+    case 92: return m.totalBossVictories >= 30;
+    case 93: return m.totalPushups >= 10000;
+    case 94: return m.totalKm >= 1000;
+    case 95: return m.level >= 120;
+    case 96: return m.maxStreak >= 250;
+    case 97: return m.level >= 140;
+    case 98: return m.maxStreak >= 300;
+    case 99: return m.maxStreak >= 365;
+    case 100: return discoveredCount >= 99;
+    default: return false;
+  }
+}
+
+/**
+ * Returns live real-data progress toward any fragment so the "Inspect Hint" modal shows
+ * concrete progress (e.g., "42 / 100 pushups") alongside the decryption clue.
+ */
+export function getFragmentProgressInfo(
+  state: AppState | undefined,
+  fragNumber: number
+): FragmentProgressInfo | null {
+  if (!state) return null;
+  const m = computeFragmentMetrics(state);
+  const stats = getSystemFragmentStats(state.systemFragments);
+
+  const make = (current: number, target: number, unit: string): FragmentProgressInfo => {
+    const safeCurrent = Math.max(0, Math.min(target, Math.round(current * 10) / 10));
+    const percent = target > 0 ? Math.min(100, Math.round((safeCurrent / target) * 100)) : 0;
+    return {
+      current: safeCurrent,
+      target,
+      unit,
+      percent,
+      label: `${safeCurrent.toLocaleString()} / ${target.toLocaleString()} ${unit}`
+    };
+  };
+
+  switch (fragNumber) {
+    case 2: return make(m.totalWorkouts, 1, 'workout');
+    case 5: return make(m.totalStudyAndFocusMinutes, 25, 'min');
+    case 6: return make(m.totalPushups, 100, 'pushups');
+    case 7: return make(m.maxStreak, 7, 'days');
+    case 8: return make(m.totalBossVictories, 1, 'boss');
+    case 10: return make(m.totalStudyAndFocusMinutes, 100, 'min');
+    case 12: return make(m.totalStudyAndFocusMinutes, 500, 'min');
+    case 13: return make(m.lifetimeCoins, 1000, 'coins');
+    case 14: return make(m.maxStreak, 14, 'days');
+    case 15: return make(m.totalKm, 10, 'km');
+    case 16: return make(m.quranDays, 7, 'days');
+    case 17: return make(m.maxSingleDayDeepWorkHours, 4, 'hrs/day');
+    case 18: return make(m.level, 10, 'level');
+    case 21: return make(m.totalSquats, 100, 'squats');
+    case 24: return make(m.openedCratesCount, 1, 'crate');
+    case 25: return make(m.maxStreak, 25, 'days');
+    case 26: return make(m.totalPullups, 50, 'pullups');
+    case 27: return make(m.totalStudySessions, 10, 'sessions');
+    case 30: return make(m.maxStreak, 30, 'days');
+    case 31: return make(m.totalCalories, 3000, 'kcal');
+    case 32: return make(m.totalWorkouts, 50, 'workouts');
+    case 33: return make(Math.floor(m.totalStudyAndFocusHours), 100, 'hrs');
+    case 34: return make(m.lifetimeCoins, 5000, 'coins');
+    case 35: return make(m.level, 20, 'level');
+    case 36: return make(m.adhkarDays, 14, 'days');
+    case 37: return make(m.totalKm, 42, 'km');
+    case 41: return make(m.physicsSessions, 10, 'sessions');
+    case 42: return make(m.chemistrySessions, 10, 'sessions');
+    case 43: return make(m.mathSessions, 10, 'sessions');
+    case 44: return make(m.totalPushups, 500, 'pushups');
+    case 45: return make(m.maxStreak, 45, 'days');
+    case 46: return make(m.totalBossVictories, 2, 'bosses');
+    case 47: return make(m.contentCompletedCount, 5, 'tasks');
+    case 48: return make(m.longestFivePrayerStreak, 30, 'days');
+    case 49: return make(m.totalPullups, 200, 'pullups');
+    case 50: return make(stats.foundCount, 50, 'fragments');
+    case 51: return make(m.level, 40, 'level');
+    case 52: return make(m.maxStreak, 60, 'days');
+    case 53: return make(m.totalWorkouts, 100, 'workouts');
+    case 54: return make(m.totalPushups, 1000, 'pushups');
+    case 55: return make(m.lifeReflectionCount, 10, 'reflections');
+    case 56: return make(m.totalKm, 100, 'km');
+    case 59: return make(m.totalBossVictories, 5, 'bosses');
+    case 60: return make(m.maxStreak, 75, 'days');
+    case 61: return make(m.quranDays, 30, 'days');
+    case 62: return make(m.lifetimeCoins, 10000, 'coins');
+    case 63: return make(m.level, 50, 'level');
+    case 64: return make(m.maxStreak, 90, 'days');
+    case 65: return make(m.totalCalories, 10000, 'kcal');
+    case 66: return make(m.totalPullups, 500, 'pullups');
+    case 67: {
+      const done = Math.min(20, m.physicsSessions) + Math.min(20, m.chemistrySessions) + Math.min(20, m.mathSessions);
+      return make(done, 60, 'STEM sessions');
+    }
+    case 68: return make(Math.floor(m.totalStudyAndFocusHours), 1000, 'hrs');
+    case 74: return make(m.maxStreak, 100, 'days');
+    case 75: return make(m.totalBossVictories, 10, 'bosses');
+    case 76: return make(m.level, 70, 'level');
+    case 77: return make(m.totalPushups, 2500, 'pushups');
+    case 78: return make(m.totalKm, 250, 'km');
+    case 79: return make(m.maxStreak, 120, 'days');
+    case 80: return make(stats.foundCount, 80, 'fragments');
+    case 81: return make(m.maxStreak, 150, 'days');
+    case 82: return make(m.totalWorkouts, 200, 'workouts');
+    case 83: return make(m.level, 85, 'level');
+    case 84: return make(m.totalPushups, 5000, 'pushups');
+    case 85: return make(m.totalPullups, 1000, 'pullups');
+    case 86: return make(m.totalKm, 500, 'km');
+    case 87: return make(m.totalBossVictories, 20, 'bosses');
+    case 88: return make(m.maxStreak, 180, 'days');
+    case 89: return make(m.level, 100, 'level');
+    case 90: return make(stats.foundCount, 90, 'fragments');
+    case 91: return make(m.maxStreak, 200, 'days');
+    case 92: return make(m.totalBossVictories, 30, 'bosses');
+    case 93: return make(m.totalPushups, 10000, 'pushups');
+    case 94: return make(m.totalKm, 1000, 'km');
+    case 95: return make(m.level, 120, 'level');
+    case 96: return make(m.maxStreak, 250, 'days');
+    case 97: return make(m.level, 140, 'level');
+    case 98: return make(m.maxStreak, 300, 'days');
+    case 99: return make(m.maxStreak, 365, 'days');
+    case 100: return make(stats.foundCount, 99, 'fragments');
+    default: return null;
+  }
+}
+
+export function getCanonicalFragmentByNumber(num: number): SystemFragment | undefined {
+  return CANONICAL_BY_NUMBER.get(num);
+}
+
+/**
+ * Evaluates all 100 System Fragments against real user state.
+ * - Preserves every already-discovered fragment monotonically (never re-locks).
+ * - Unlocks each newly satisfied fragment once with the user's local date (YYYY-MM-DD).
+ * - Runs a follow-up pass for collection milestones (#50, #80, #90, #100) so crossing thresholds unlocks immediately.
+ */
+export function evaluateSystemFragments(
+  state: AppState,
+  now: Date = new Date()
+): {
   newlyDiscovered: SystemFragment[];
   updatedFragments: SystemFragment[];
 } {
-  const currentFragments = state.systemFragments && state.systemFragments.length === 100
-    ? state.systemFragments
-    : INITIAL_SYSTEM_FRAGMENTS.map(f => {
-        const existing = state.systemFragments?.find(ef => ef.number === f.number);
-        return existing || f;
-      });
-
-  const todayStr = new Date().toISOString().split('T')[0];
+  const currentFragments = normalizeSystemFragments(state.systemFragments);
+  const todayStr = getLocalTodayDateKey(now);
+  const metrics = computeFragmentMetrics(state, now);
   const newlyDiscovered: SystemFragment[] = [];
 
-  // Metrics
-  const level = state.character?.level || 1;
-  const coins = state.character?.coins || 0;
-  const currentStreak = state.streak?.currentStreak || 0;
-  const longestStreak = state.streak?.longestStreak || currentStreak;
-  const maxStreak = Math.max(currentStreak, longestStreak);
-  const totalWorkouts = state.fitnessLogs?.length || 0;
-  const totalPushups = state.fitnessLogs?.reduce((sum, l) => sum + (l.pushups || 0), 0) || 0;
-  const totalPullups = state.fitnessLogs?.reduce((sum, l) => sum + (l.pullups || 0), 0) || 0;
-  const totalSquats = state.fitnessLogs?.reduce((sum, l) => sum + (l.squats || 0), 0) || 0;
-  const totalKm = state.fitnessLogs?.reduce((sum, l) => sum + (l.runKm || 0), 0) || 0;
-  const totalCalories = state.fitnessLogs?.reduce((sum, l) => sum + (l.calories || 0), 0) || 0;
-  const totalLearningMinutes = state.learningLogs?.reduce((sum, l) => sum + (l.durationMinutes || 0), 0) || 0;
-  const totalLearningHours = totalLearningMinutes / 60;
-  const hasDefeatedBoss = state.bossBattle?.completed || false;
-  const hasCompletedQuest = state.quests?.some(q => q.completed) || false;
-  const founderClaimed = state.founderClaimed || false;
-  const equippedFrame = state.character?.equippedFrame;
-  const themeMode = state.settings?.themeMode;
+  const metaNumbers = new Set([50, 80, 90, 100]);
 
-  const currentUnlockedCount = currentFragments.filter(f => f.discoveryDate !== null).length;
+  // Pass 1: evaluate all non-meta fragments
+  let working = currentFragments.map((frag) => {
+    if (isFragmentDiscovered(frag)) return frag;
+    if (metaNumbers.has(frag.number)) return frag;
 
-  const updatedFragments = currentFragments.map(frag => {
-    if (frag.discoveryDate !== null) return frag; // already discovered
-
-    let shouldUnlock = false;
-
-    switch (frag.number) {
-      case 1: // Genesis Seed
-        shouldUnlock = founderClaimed;
-        break;
-      case 2: // Iron Initiation
-        shouldUnlock = totalWorkouts >= 1;
-        break;
-      case 3: // The First Spark
-        shouldUnlock = hasCompletedQuest;
-        break;
-      case 4: // Sanctuary of Fajr
-        shouldUnlock = (state.faithLogs?.some(l => l.prayers?.fajr)) || false;
-        break;
-      case 5: // Focus Protocol α
-        shouldUnlock = totalLearningMinutes >= 25;
-        break;
-      case 6: // Century Pushups
-        shouldUnlock = totalPushups >= 100;
-        break;
-      case 7: // Unbroken Orbit (7-day streak)
-        shouldUnlock = maxStreak >= 7;
-        break;
-      case 8: // Sentry Breaker
-        shouldUnlock = hasDefeatedBoss;
-        break;
-      case 9: // Five Pillars Pillar
-        shouldUnlock = (state.faithLogs?.some(l => l.prayers?.fajr && l.prayers?.dhuhr && l.prayers?.asr && l.prayers?.maghrib && l.prayers?.isha)) || false;
-        break;
-      case 10: // The First Tome
-        shouldUnlock = totalLearningMinutes >= 100;
-        break;
-      case 12: // The Scholar Matrix
-        shouldUnlock = totalLearningMinutes >= 500;
-        break;
-      case 13: // Commerce Engine
-        shouldUnlock = coins >= 1000;
-        break;
-      case 14: // Fortitude of Fourteen
-        shouldUnlock = maxStreak >= 14;
-        break;
-      case 15: // Sprint of Ten Kilometers
-        shouldUnlock = totalKm >= 10;
-        break;
-      case 18: // Level 10
-        shouldUnlock = level >= 10;
-        break;
-      case 20: // Mortal Horizon (Life calendar configured)
-        shouldUnlock = !!state.lifeCalendarSettings;
-        break;
-      case 21: // Century Squats
-        shouldUnlock = totalSquats >= 100;
-        break;
-      case 25: // 25-day streak
-        shouldUnlock = maxStreak >= 25;
-        break;
-      case 26: // 50 pullups
-        shouldUnlock = totalPullups >= 50;
-        break;
-      case 29: // Vault theme
-        shouldUnlock =
-          themeMode !== 'dark-cyber' &&
-          themeMode !== 'neon-blue' &&
-          themeMode !== 'monarch-purple' &&
-          themeMode !== 'white-standard';
-        break;
-      case 30: // 30-day streak
-        shouldUnlock = maxStreak >= 30;
-        break;
-      case 31: // 3,000 calories
-        shouldUnlock = totalCalories >= 3000;
-        break;
-      case 32: // 50 workouts
-        shouldUnlock = totalWorkouts >= 50;
-        break;
-      case 33: // 100 study hours
-        shouldUnlock = totalLearningHours >= 100;
-        break;
-      case 34: // 5,000 coins
-        shouldUnlock = coins >= 5000;
-        break;
-      case 35: // Level 20
-        shouldUnlock = level >= 20;
-        break;
-      case 37: // 42 km
-        shouldUnlock = totalKm >= 42;
-        break;
-      case 39: // Profile frame equipped
-        shouldUnlock = !!equippedFrame && equippedFrame !== 'frame_default';
-        break;
-      case 44: // 500 pushups
-        shouldUnlock = totalPushups >= 500;
-        break;
-      case 45: // 45-day streak
-        shouldUnlock = maxStreak >= 45;
-        break;
-      case 49: // 200 pullups
-        shouldUnlock = totalPullups >= 200;
-        break;
-      case 50: // 50 fragments collected
-        shouldUnlock = currentUnlockedCount >= 49;
-        break;
-      case 51: // Level 40
-        shouldUnlock = level >= 40;
-        break;
-      case 52: // 60-day streak
-        shouldUnlock = maxStreak >= 60;
-        break;
-      case 53: // 100 workouts
-        shouldUnlock = totalWorkouts >= 100;
-        break;
-      case 54: // 1,000 pushups
-        shouldUnlock = totalPushups >= 1000;
-        break;
-      case 56: // 100 km
-        shouldUnlock = totalKm >= 100;
-        break;
-      case 60: // 75-day streak
-        shouldUnlock = maxStreak >= 75;
-        break;
-      case 62: // 10,000 coins
-        shouldUnlock = coins >= 10000;
-        break;
-      case 63: // Level 50
-        shouldUnlock = level >= 50;
-        break;
-      case 64: // 90-day streak
-        shouldUnlock = maxStreak >= 90;
-        break;
-      case 65: // 10,000 calories
-        shouldUnlock = totalCalories >= 10000;
-        break;
-      case 66: // 500 pullups
-        shouldUnlock = totalPullups >= 500;
-        break;
-      case 68: // 1,000 study hours
-        shouldUnlock = totalLearningHours >= 1000;
-        break;
-      case 69: // Emerald Matrix
-        shouldUnlock = themeMode === 'emerald-matrix';
-        break;
-      case 70: // Crimson Protocol
-        shouldUnlock = themeMode === 'crimson-protocol' || equippedFrame === 'frame_crimson_knight';
-        break;
-      case 71: // Gold Commander
-        shouldUnlock = themeMode === 'gold-commander' || equippedFrame === 'frame_commander';
-        break;
-      case 72: // Arctic Ghost
-        shouldUnlock = themeMode === 'arctic-ghost';
-        break;
-      case 73: // Obsidian Elite
-        shouldUnlock = themeMode === 'obsidian-elite';
-        break;
-      case 74: // 100-day streak
-        shouldUnlock = maxStreak >= 100;
-        break;
-      case 76: // Level 70
-        shouldUnlock = level >= 70;
-        break;
-      case 77: // 2,500 pushups
-        shouldUnlock = totalPushups >= 2500;
-        break;
-      case 78: // 250 km
-        shouldUnlock = totalKm >= 250;
-        break;
-      case 79: // 120-day streak
-        shouldUnlock = maxStreak >= 120;
-        break;
-      case 80: // 80 fragments collected
-        shouldUnlock = currentUnlockedCount >= 79;
-        break;
-      case 81: // 150-day streak
-        shouldUnlock = maxStreak >= 150;
-        break;
-      case 82: // 200 workouts
-        shouldUnlock = totalWorkouts >= 200;
-        break;
-      case 83: // Level 85
-        shouldUnlock = level >= 85;
-        break;
-      case 84: // 5,000 pushups
-        shouldUnlock = totalPushups >= 5000;
-        break;
-      case 85: // 1,000 pullups
-        shouldUnlock = totalPullups >= 1000;
-        break;
-      case 86: // 500 km
-        shouldUnlock = totalKm >= 500;
-        break;
-      case 88: // 180-day streak
-        shouldUnlock = maxStreak >= 180;
-        break;
-      case 89: // Level 100
-        shouldUnlock = level >= 100;
-        break;
-      case 90: // 90 fragments collected
-        shouldUnlock = currentUnlockedCount >= 89;
-        break;
-      case 91: // 200-day streak
-        shouldUnlock = maxStreak >= 200;
-        break;
-      case 93: // 10,000 pushups
-        shouldUnlock = totalPushups >= 10000;
-        break;
-      case 94: // 1,000 km
-        shouldUnlock = totalKm >= 1000;
-        break;
-      case 95: // Level 120
-        shouldUnlock = level >= 120;
-        break;
-      case 96: // 250-day streak
-        shouldUnlock = maxStreak >= 250;
-        break;
-      case 97: // Level 140
-        shouldUnlock = level >= 140;
-        break;
-      case 98: // 300-day streak
-        shouldUnlock = maxStreak >= 300;
-        break;
-      case 99: // 365-day streak
-        shouldUnlock = maxStreak >= 365;
-        break;
-      case 100: // Origin Key
-        shouldUnlock = currentUnlockedCount >= 99;
-        break;
-      default:
-        break;
-    }
-
-    if (shouldUnlock) {
+    if (checkFragmentCondition(frag.number, metrics, 0)) {
       const unlockedFrag: SystemFragment = {
         ...frag,
         discoveryDate: todayStr
@@ -1399,8 +2076,28 @@ export function evaluateSystemFragments(state: AppState): {
     return frag;
   });
 
+  // Pass 2+: evaluate collection-count meta fragments (#50, #80, #90, #100) until fixed point
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const discoveredCount = working.filter((f) => isFragmentDiscovered(f)).length;
+    working = working.map((frag) => {
+      if (isFragmentDiscovered(frag) || !metaNumbers.has(frag.number)) return frag;
+      if (checkFragmentCondition(frag.number, metrics, discoveredCount)) {
+        const unlockedFrag: SystemFragment = {
+          ...frag,
+          discoveryDate: todayStr
+        };
+        newlyDiscovered.push(unlockedFrag);
+        changed = true;
+        return unlockedFrag;
+      }
+      return frag;
+    });
+  }
+
   return {
     newlyDiscovered,
-    updatedFragments
+    updatedFragments: working
   };
 }

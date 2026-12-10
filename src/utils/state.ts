@@ -1,7 +1,12 @@
 import { AppState, AttributeXpEvent, Character, Quest, BossBattle, Achievement, InventoryItem, FitnessLog, LearningLog, BusinessLog, FaithLog, StreakState, QuestPlanner, Mission, MissionObjective, MissionBoss, DailyLifeArchive, SystemFragment, CrateOpeningRecord, SupplyCrateId, SupplyCrateRarity, PersonalJourneyData, CoinTransactionRecord, FocusCommandData, FocusSessionRecord, LegacyTreeData } from '../types';
 import { playSound } from './sound';
 import { generateGoalQuests } from './aiMissions';
-import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from '../data/systemFragmentsData';
+import {
+  INITIAL_SYSTEM_FRAGMENTS,
+  evaluateSystemFragments,
+  isFragmentDiscovered,
+  normalizeSystemFragments
+} from '../data/systemFragmentsData';
 import { getCrateDefinition } from '../data/supplyCachesData';
 import { createDefaultPersonalJourney, normalizePersonalJourney } from '../data/journeyData';
 import { createDefaultFocusCommandData, normalizeFocusCommandData } from '../data/focusCommandData';
@@ -1169,6 +1174,7 @@ export interface QuestCompletionReceipt {
     coinTransactions?: CoinTransactionRecord[];
     attributeXpLog?: AttributeXpEvent[];
     legacyTree?: LegacyTreeData;
+    systemFragments?: SystemFragment[];
   };
   afterFingerprint: {
     coins: number;
@@ -1249,7 +1255,8 @@ export function completeQuestTransaction(
     personalJourney: beforeWithMissions.personalJourney ? deepClone(beforeWithMissions.personalJourney) : undefined,
     coinTransactions: deepClone(beforeWithMissions.coinTransactions || []),
     attributeXpLog: deepClone(beforeWithMissions.attributeXpLog || []),
-    legacyTree: beforeWithMissions.legacyTree ? deepClone(beforeWithMissions.legacyTree) : undefined
+    legacyTree: beforeWithMissions.legacyTree ? deepClone(beforeWithMissions.legacyTree) : undefined,
+    systemFragments: deepClone(normalizeSystemFragments(beforeWithMissions.systemFragments))
   };
 
   const today = getTodayDateString();
@@ -1388,7 +1395,10 @@ export function undoQuestCompletionTransaction(
       attributeXpLog: deepClone(receipt.beforeSnapshot.attributeXpLog || []),
       legacyTree: receipt.beforeSnapshot.legacyTree
         ? deepClone(receipt.beforeSnapshot.legacyTree)
-        : state.legacyTree
+        : state.legacyTree,
+      systemFragments: receipt.beforeSnapshot.systemFragments
+        ? deepClone(receipt.beforeSnapshot.systemFragments)
+        : state.systemFragments
     };
     const recalculatedTree = evaluateLegacyTree(restoredBase).updatedTree;
     return {
@@ -1437,12 +1447,20 @@ export function undoQuestCompletionTransaction(
   // Safe non-conflicting reversal (e.g., user completed a second independent quest while still holding sufficient credits/XP)
   const reversal = toggleQuestCompletion(state, receipt.questId);
   const recalculatedTree = evaluateLegacyTree(reversal.newState).updatedTree;
+  const reversedFragments = receipt.beforeSnapshot.systemFragments
+    ? evaluateSystemFragments({
+        ...reversal.newState,
+        legacyTree: recalculatedTree,
+        systemFragments: deepClone(receipt.beforeSnapshot.systemFragments)
+      }).updatedFragments
+    : reversal.newState.systemFragments;
   return {
     success: true,
     revertedExactSnapshot: false,
     newState: {
       ...reversal.newState,
-      legacyTree: recalculatedTree
+      legacyTree: recalculatedTree,
+      systemFragments: reversedFragments
     }
   };
 }
@@ -1718,22 +1736,20 @@ export function openChest(
 
   // Evaluate fragment discovery immutably (#24 Crate Infiltrator, #57 Monarch's Relic Crate)
   const todayStr = getTodayDateString();
-  const baseFragments = Array.isArray(nextState.systemFragments) && nextState.systemFragments.length > 0
-    ? nextState.systemFragments
-    : INITIAL_SYSTEM_FRAGMENTS;
+  const baseFragments = normalizeSystemFragments(nextState.systemFragments);
 
   let discoveredFrag24: SystemFragment | undefined;
   let discoveredFrag57: SystemFragment | undefined;
 
   const updatedFragments = baseFragments.map((frag) => {
-    if (frag.number === 24 && frag.discoveryDate === null) {
+    if (frag.number === 24 && !isFragmentDiscovered(frag)) {
       const unlocked = { ...frag, discoveryDate: todayStr };
       discoveredFrag24 = unlocked;
       return unlocked;
     }
     if (
       frag.number === 57 &&
-      frag.discoveryDate === null &&
+      !isFragmentDiscovered(frag) &&
       (resolvedCrateId === 'chest_epic' || resolvedCrateId === 'chest_legendary')
     ) {
       const unlocked = { ...frag, discoveryDate: todayStr };
@@ -2872,18 +2888,32 @@ export function applyFocusSessionToAppState(
   const alreadyRecordedInPrev = (state.focusCommand?.sessions || []).some((s) => s.id === session.id);
   const alreadyRewarded = (state.coinTransactions || []).some((tx) => tx.referenceId === session.id);
 
-  // Ensure session exists once in focusCommand.sessions
+  // Ensure session exists once in focusCommand.sessions and update running aggregates losslessly
   const hasInBase = baseFocus.sessions.some((s) => s.id === session.id);
+  const normalizedSession: FocusSessionRecord = {
+    ...session,
+    activityKey:
+      session.activityKey ||
+      (session.linkedTaskId
+        ? `task:${session.linkedTaskId}`
+        : session.linkedQuestId
+          ? `quest:${session.linkedQuestId}`
+          : session.linkedGoalId
+            ? `goal:${session.linkedGoalId}`
+            : `free:${(session.taskTitle || 'focused-deep-work').trim().toLowerCase().replace(/\s+/g, '-')}`)
+  };
   const mergedSessions = hasInBase
     ? baseFocus.sessions
-    : [session, ...baseFocus.sessions].slice(0, 300);
+    : [normalizedSession, ...baseFocus.sessions].slice(0, 2000);
+
+  const normalizedAfter = normalizeFocusCommandData({
+    ...baseFocus,
+    sessions: mergedSessions
+  });
 
   let nextState: AppState = {
     ...state,
-    focusCommand: {
-      ...baseFocus,
-      sessions: mergedSessions
-    }
+    focusCommand: normalizedAfter
   };
 
   if (!nextState.character || session.phase !== 'focus') {

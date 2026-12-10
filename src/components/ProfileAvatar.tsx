@@ -29,6 +29,8 @@ export interface ProfileAvatarProps {
   size?: IdentityFrameSize;
   isInteractive?: boolean;
   isScanning?: boolean;
+  forceStatic?: boolean;
+  showcase?: boolean;
   onClick?: () => void;
   className?: string;
   showFrameBadge?: boolean;
@@ -43,6 +45,8 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
   size = 'md',
   isInteractive = false,
   isScanning = false,
+  forceStatic = false,
+  showcase = false,
   onClick,
   className = '',
   showFrameBadge = false
@@ -78,6 +82,8 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
         size={size}
         isInteractive={isInteractive}
         isScanning={isScanning}
+        forceStatic={forceStatic}
+        showcase={showcase}
         onClick={onClick}
         className={className}
       >

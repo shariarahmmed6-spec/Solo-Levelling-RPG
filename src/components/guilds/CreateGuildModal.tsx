@@ -14,17 +14,28 @@ import {
   BookOpen,
   Compass,
   Info,
-  Plus
+  Plus,
+  ChevronLeft,
+  ChevronRight,
+  CheckCircle2
 } from 'lucide-react';
 import {
-  GuildEmblem,
-  GuildColor,
+  GuildEmblemConfig,
   GuildVisibility,
   GuildJoinPolicy,
   GuildFocus,
   Guild
 } from '../../types/guild';
-import { GuildEmblemIcon } from './GuildEmblemIcon';
+import {
+  GUILD_EMBLEM_PALETTES,
+  MIN_GUILD_CREATE_LEVEL,
+  getGuildTierInfo,
+  validateGuildName,
+  validateGuildTag,
+  validateGuildMotto,
+  containsProfanity
+} from '../../data/guildSystemData';
+import { GuildEmblemSvg, GuildTierBanner, GuildEmblemDesigner } from './GuildEmblemSvg';
 import { createGuild } from '../../services/guildService';
 import { Character } from '../../types';
 import { playSound } from '../../utils/sound';
@@ -39,28 +50,6 @@ interface CreateGuildModalProps {
   onGuildCreated: (guild: Guild) => void;
   soundEnabled: boolean;
 }
-
-const EMBLEMS: { id: GuildEmblem; label: string }[] = [
-  { id: 'crown', label: 'Crown' },
-  { id: 'shield', label: 'Shield' },
-  { id: 'swords', label: 'Swords' },
-  { id: 'flame', label: 'Flame' },
-  { id: 'dragon', label: 'Apex' },
-  { id: 'eye', label: 'Watcher' },
-  { id: 'skull', label: 'Skull' },
-  { id: 'phoenix', label: 'Phoenix' },
-  { id: 'lightning', label: 'Surge' },
-  { id: 'castle', label: 'Citadel' }
-];
-
-const COLORS: { id: GuildColor; label: string; hex: string }[] = [
-  { id: 'crimson', label: 'Crimson', hex: '#DC2626' },
-  { id: 'cyan', label: 'Bone White', hex: '#FAFAFA' },
-  { id: 'blue', label: 'Steel', hex: '#A1A1AA' },
-  { id: 'gold', label: 'Ash', hex: '#D4D4D8' },
-  { id: 'purple', label: 'Graphite', hex: '#52525B' },
-  { id: 'emerald', label: 'Obsidian', hex: '#71717A' }
-];
 
 const FOCUS_OPTIONS: GuildFocus[] = [
   'Study',
@@ -87,7 +76,7 @@ const WEEKLY_MISSION_PREVIEWS = [
     category: 'Focus',
     targetDesc: '60 Deep Work / Study Hours collective target',
     icon: <Brain className="w-4 h-4 text-[#DC2626]" />,
-    rewards: '+1,500 Guild XP · +500 Coins'
+    rewards: '+1,500 Guild XP · +220 Coins'
   },
   {
     id: 'workout' as const,
@@ -95,15 +84,15 @@ const WEEKLY_MISSION_PREVIEWS = [
     category: 'Fitness',
     targetDesc: '100 Workout Sessions collective target',
     icon: <Dumbbell className="w-4 h-4 text-[#DC2626]" />,
-    rewards: '+1,800 Guild XP · +600 Coins'
+    rewards: '+1,800 Guild XP · +260 Coins'
   },
   {
     id: 'quests' as const,
     title: 'Daily Operations Sweep',
     category: 'Quests',
-    targetDesc: '150 Completed Daily Missions collective target',
+    targetDesc: '150 Verified Daily Quests collective target',
     icon: <Target className="w-4 h-4 text-[#DC2626]" />,
-    rewards: '+2,000 Guild XP · +750 Coins'
+    rewards: '+2,000 Guild XP · +320 Coins'
   },
   {
     id: 'faith' as const,
@@ -111,7 +100,7 @@ const WEEKLY_MISSION_PREVIEWS = [
     category: 'Faith',
     targetDesc: '70 Prayer & Mindfulness Sessions collective target',
     icon: <Heart className="w-4 h-4 text-[#DC2626]" />,
-    rewards: '+1,600 Guild XP · +550 Coins'
+    rewards: '+1,600 Guild XP · +240 Coins'
   },
   {
     id: 'skills' as const,
@@ -119,9 +108,11 @@ const WEEKLY_MISSION_PREVIEWS = [
     category: 'Skills',
     targetDesc: '80 Deliberate Practice Blocks collective target',
     icon: <Zap className="w-4 h-4 text-[#DC2626]" />,
-    rewards: '+1,900 Guild XP · +650 Coins'
+    rewards: '+1,900 Guild XP · +280 Coins'
   }
 ];
+
+type PrivacyMode = 'public_open' | 'public_request' | 'private_invite';
 
 export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
   isOpen,
@@ -133,18 +124,26 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
   onGuildCreated,
   soundEnabled
 }) => {
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
+  const [motto, setMotto] = useState('');
   const [description, setDescription] = useState('');
-  const [emblem, setEmblem] = useState<GuildEmblem>('crown');
-  const [color, setColor] = useState<GuildColor>('crimson');
-  const [visibility, setVisibility] = useState<GuildVisibility>('public');
-  const [joinPolicy, setJoinPolicy] = useState<GuildJoinPolicy>('open');
+  const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('public_open');
   const [focus, setFocus] = useState<GuildFocus>('General Growth');
   const [weeklyMissionPreference, setWeeklyMissionPreference] = useState<
     'focus' | 'workout' | 'quests' | 'faith' | 'skills'
   >('focus');
   const [maxMembers, setMaxMembers] = useState<number>(25);
+
+  const [emblemConfig, setEmblemConfig] = useState<GuildEmblemConfig>({
+    shape: 'shield',
+    icon: 'crown',
+    pattern: 'diagonal',
+    paletteId: GUILD_EMBLEM_PALETTES[0].id,
+    primaryColor: GUILD_EMBLEM_PALETTES[0].primaryColor,
+    accentColor: GUILD_EMBLEM_PALETTES[0].accentColor
+  });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -152,9 +151,52 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8);
+  const meetsLevelReq = (character.level || 1) >= MIN_GUILD_CREATE_LEVEL;
+  const visibility: GuildVisibility = privacyMode === 'private_invite' ? 'private' : 'public';
+  const joinPolicy: GuildJoinPolicy = privacyMode === 'public_open' ? 'open' : 'request';
+  const selectedPalette =
+    GUILD_EMBLEM_PALETTES.find((p) => p.id === emblemConfig.paletteId) || GUILD_EMBLEM_PALETTES[0];
+
+  const handleTagChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
     setCode(raw);
+  };
+
+  const validateStep1 = (): string | null => {
+    if (!meetsLevelReq) {
+      return `Level ${MIN_GUILD_CREATE_LEVEL} is required to found a guild (you are Level ${character.level || 1}).`;
+    }
+    const nameRes = validateGuildName(name);
+    if (!nameRes.valid) return nameRes.error || 'Invalid guild name.';
+    const tagRes = validateGuildTag(code, { strictNew: true });
+    if (!tagRes.valid) return tagRes.error || 'Invalid guild tag.';
+    const mottoRes = validateGuildMotto(motto);
+    if (!mottoRes.valid) return mottoRes.error || 'Invalid guild motto.';
+    const cleanDesc = description.trim();
+    if (cleanDesc.length < 5 || cleanDesc.length > 250) {
+      return 'Provide a guild description between 5 and 250 characters.';
+    }
+    if (containsProfanity(cleanDesc)) {
+      return 'Guild description contains restricted language.';
+    }
+    return null;
+  };
+
+  const handleNextStep = () => {
+    setErrorMessage(null);
+    if (step === 1) {
+      const err = validateStep1();
+      if (err) {
+        setErrorMessage(err);
+        playSound('failure', soundEnabled);
+        return;
+      }
+      playSound('click', soundEnabled);
+      setStep(2);
+    } else if (step === 2) {
+      playSound('click', soundEnabled);
+      setStep(3);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -163,27 +205,15 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
     setErrorMessage(null);
 
     if (!user || !user.uid) {
-      setErrorMessage('Google Authentication required. Please connect your account first.');
+      setErrorMessage('Google Authentication required. Sign in with Google first.');
       playSound('failure', soundEnabled);
       return;
     }
 
-    const cleanName = name.trim();
-    if (cleanName.length < 3 || cleanName.length > 30) {
-      setErrorMessage('Guild name must be between 3 and 30 characters.');
-      playSound('failure', soundEnabled);
-      return;
-    }
-
-    const cleanCode = code.trim().toUpperCase();
-    if (cleanCode.length < 3 || cleanCode.length > 8) {
-      setErrorMessage('Guild shortcode must be between 3 and 8 alphanumeric characters (e.g. VANGD-1).');
-      playSound('failure', soundEnabled);
-      return;
-    }
-
-    if (description.trim().length < 5) {
-      setErrorMessage('Please provide a brief guild description (at least 5 characters).');
+    const step1Err = validateStep1();
+    if (step1Err) {
+      setErrorMessage(step1Err);
+      setStep(1);
       playSound('failure', soundEnabled);
       return;
     }
@@ -194,11 +224,13 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
       playSound('click', soundEnabled);
 
       const created = await createGuild(user, character, {
-        name: cleanName,
-        code: cleanCode,
+        name: name.trim(),
+        code: code.trim().toUpperCase(),
+        motto: motto.trim(),
         description: description.trim(),
-        emblem,
-        color,
+        emblem: emblemConfig.icon,
+        color: selectedPalette.legacyColor,
+        emblemConfig,
         visibility,
         joinPolicy,
         focus,
@@ -208,6 +240,7 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
 
       playSound('achievement', soundEnabled);
       onGuildCreated(created);
+      setStep(1);
       onClose();
     } catch (err: any) {
       console.error('[CreateGuild] Failed:', err);
@@ -215,7 +248,7 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
       if (displayMsg.startsWith('{') && displayMsg.includes('"error"')) {
         try {
           const parsed = JSON.parse(displayMsg);
-          displayMsg = `Backend authorization error: ${parsed.error || 'Permission denied'}. Please try again.`;
+          displayMsg = `Authorization error: ${parsed.error || 'Permission denied'}. Please try again.`;
         } catch {
           // Keep raw message
         }
@@ -228,20 +261,29 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
     }
   };
 
+  const previewTier = getGuildTierInfo(0);
+  const selectedMission =
+    WEEKLY_MISSION_PREVIEWS.find((m) => m.id === weeklyMissionPreference) ||
+    WEEKLY_MISSION_PREVIEWS[0];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 animate-fadeIn select-none">
-      <div className="relative w-full max-w-2xl bg-[#121216] border border-[#24242C] rounded-[2px] p-6 space-y-5 max-h-[92vh] overflow-y-auto">
+      <div className="relative w-full max-w-2xl bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#24242C] pb-4 shrink-0">
           <div className="flex items-center gap-3">
-            <GuildEmblemIcon emblem={emblem} color={color} size="md" />
+            <GuildEmblemSvg config={emblemConfig} size="md" />
             <div>
+              <div className="text-[10px] font-mono uppercase tracking-wider text-[#DC2626] font-bold">
+                Step {step} of 3 · Guided Guild Charter
+              </div>
               <h2 className="text-sm font-mono font-bold uppercase tracking-wider text-[#FAFAFA]">
-                Create Guild
+                {step === 1
+                  ? 'Identity, Privacy & Operations'
+                  : step === 2
+                  ? 'SVG Emblem Designer'
+                  : 'Review & Found Guild'}
               </h2>
-              <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Establish a guild, configure weekly operations, and invite members.
-              </p>
             </div>
           </div>
           <button
@@ -255,6 +297,43 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
           </button>
         </div>
 
+        {/* Step Indicator */}
+        <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+          {[
+            { num: 1 as const, label: '01 Identity' },
+            { num: 2 as const, label: '02 Emblem' },
+            { num: 3 as const, label: '03 Confirm' }
+          ].map((item) => (
+            <button
+              key={item.num}
+              type="button"
+              onClick={() => {
+                if (item.num < step) setStep(item.num);
+              }}
+              className={`py-2 px-2.5 rounded-[2px] border text-left transition-colors ${
+                step === item.num
+                  ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA] font-bold'
+                  : item.num < step
+                  ? 'border-[#383844] bg-[#0B0B0E] text-[#FAFAFA] cursor-pointer'
+                  : 'border-[#24242C] bg-[#08080A] text-[#71717A] cursor-default'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Level Gate Warning */}
+        {!meetsLevelReq && (
+          <div className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#DC2626] text-xs font-mono flex items-start gap-2.5 text-[#EF4444]">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Level {MIN_GUILD_CREATE_LEVEL} is required to found a guild. You are currently Level{' '}
+              {character.level || 1}. You can still join an existing public guild or redeem an invite token.
+            </span>
+          </div>
+        )}
+
         {/* Existing Affiliation Notice */}
         {currentGuildName && (
           <div className="p-3.5 rounded-[2px] bg-[#0B0B0E] border border-[#383844] text-xs flex items-start gap-2.5">
@@ -265,14 +344,13 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
               </span>
               <p className="text-xs text-[#A1A1AA] leading-relaxed">
                 {isCurrentGuildOwner
-                  ? 'You currently lead an active guild. If it has other members, transfer ownership or disband it first. If you are the sole member, founding this new guild will replace it.'
-                  : `Creating this guild will establish you as Guild Master and transfer your active membership from "${currentGuildName}".`}
+                  ? 'You currently lead an active guild. If other members remain, transfer leadership or disband it first. If you are the sole member, founding this guild replaces it.'
+                  : `Founding a guild will transfer your membership from "${currentGuildName}".`}
               </p>
             </div>
           </div>
         )}
 
-        {/* Error Alert */}
         {errorMessage && (
           <div className="p-3 rounded-[2px] bg-[#0B0B0E] border border-[#DC2626] text-[#EF4444] text-xs font-mono flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -281,341 +359,364 @@ export const CreateGuildModal: React.FC<CreateGuildModalProps> = ({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Guild Name & Code */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-2 space-y-1.5">
-              <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
-                <label className="uppercase tracking-wider font-semibold">
-                  Guild Name <span className="text-[#DC2626]">*</span>
-                </label>
-                <span className="text-[10px] text-[#71717A] tabular-nums">{name.trim().length}/30</span>
+          {/* STEP 1: IDENTITY, PRIVACY & WEEKLY TARGET */}
+          {step === 1 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2 space-y-1.5">
+                  <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
+                    <label className="uppercase tracking-wider font-semibold">
+                      Guild Name <span className="text-[#DC2626]">*</span>
+                    </label>
+                    <span className="text-[10px] text-[#71717A] tabular-nums">{name.trim().length}/30</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Iron Vanguard"
+                    maxLength={30}
+                    required
+                    className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder-[#71717A] focus:outline-none focus:border-[#DC2626]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
+                    <label className="uppercase tracking-wider font-semibold">
+                      Tag (3–4) <span className="text-[#DC2626]">*</span>
+                    </label>
+                    <span className="text-[10px] text-[#71717A] tabular-nums">{code.length}/4</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={code}
+                    onChange={handleTagChange}
+                    placeholder="VNG"
+                    maxLength={4}
+                    required
+                    className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] font-mono uppercase tracking-widest placeholder-[#71717A] focus:outline-none focus:border-[#DC2626]"
+                  />
+                </div>
               </div>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Iron Vanguard"
-                maxLength={30}
-                required
-                className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder-[#71717A] focus:outline-none focus:border-[#DC2626]"
-              />
-            </div>
 
-            <div className="space-y-1.5">
-              <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
-                <label className="uppercase tracking-wider font-semibold">
-                  Short Code <span className="text-[#DC2626]">*</span>
-                </label>
-                <span className="text-[10px] text-[#71717A] tabular-nums">{code.length}/8</span>
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
+                  <label className="uppercase tracking-wider font-semibold">Motto</label>
+                  <span className="text-[10px] text-[#71717A] tabular-nums">{motto.length}/80</span>
+                </div>
+                <input
+                  type="text"
+                  value={motto}
+                  onChange={(e) => setMotto(e.target.value)}
+                  placeholder="e.g. Show up daily. Leave no mission unfinished."
+                  maxLength={80}
+                  className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder-[#71717A] focus:outline-none focus:border-[#DC2626]"
+                />
               </div>
-              <input
-                type="text"
-                value={code}
-                onChange={handleCodeChange}
-                placeholder="VANGD-1"
-                maxLength={8}
-                required
-                className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] font-mono uppercase tracking-wider placeholder-[#71717A] focus:outline-none focus:border-[#DC2626]"
-              />
-            </div>
-          </div>
 
-          {/* Description */}
-          <div className="space-y-1.5">
-            <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
-              <label className="uppercase tracking-wider font-semibold">
-                Guild Description <span className="text-[#DC2626]">*</span>
-              </label>
-              <span className="text-[10px] text-[#71717A] tabular-nums">{description.length}/250</span>
-            </div>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="State your guild's mission, standards, and operating rhythm..."
-              rows={2}
-              maxLength={250}
-              required
-              className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder-[#71717A] focus:outline-none focus:border-[#DC2626] resize-none"
-            />
-          </div>
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA]">
+                  <label className="uppercase tracking-wider font-semibold">
+                    Charter Description <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <span className="text-[10px] text-[#71717A] tabular-nums">{description.length}/250</span>
+                </div>
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="State your guild's mission, standards, and operating rhythm..."
+                  rows={2}
+                  maxLength={250}
+                  required
+                  className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder-[#71717A] focus:outline-none focus:border-[#DC2626] resize-none"
+                />
+              </div>
 
-          {/* Guild Focus Discipline */}
-          <div className="space-y-2">
-            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
-              Guild Focus
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {FOCUS_OPTIONS.map((fId) => {
-                const f = FOCUS_META[fId];
-                const isSelected = focus === fId;
-                return (
-                  <button
-                    key={fId}
-                    type="button"
-                    onClick={() => {
-                      setFocus(fId);
-                      playSound('click', soundEnabled);
-                    }}
-                    className={`p-2.5 rounded-[2px] border text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
-                        : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                    }`}
-                  >
-                    <span className={`mt-0.5 shrink-0 ${isSelected ? 'text-[#DC2626]' : 'text-[#71717A]'}`}>
-                      {f.icon}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-mono font-bold leading-tight">{f.label}</div>
-                      <div className="text-[10px] text-[#71717A] mt-0.5 truncate">{f.desc}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+              {/* Privacy & Access Mode */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
+                  Privacy & Admission
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'public_open' as const,
+                      label: 'Public Open',
+                      desc: 'Listed · Instant join',
+                      icon: <DoorOpen className="w-3.5 h-3.5" />
+                    },
+                    {
+                      id: 'public_request' as const,
+                      label: 'Approval Required',
+                      desc: 'Listed · Officer review',
+                      icon: <UserCheck className="w-3.5 h-3.5" />
+                    },
+                    {
+                      id: 'private_invite' as const,
+                      label: 'Invite Only',
+                      desc: 'Unlisted · Private token',
+                      icon: <Lock className="w-3.5 h-3.5" />
+                    }
+                  ].map((mode) => {
+                    const active = privacyMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setPrivacyMode(mode.id)}
+                        className={`p-3 rounded-[2px] border text-left space-y-1 transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
+                            : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
+                          <span className={active ? 'text-[#DC2626]' : 'text-[#71717A]'}>{mode.icon}</span>
+                          <span>{mode.label}</span>
+                        </div>
+                        <p className="text-[10px] text-[#71717A]">{mode.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          {/* Weekly Mission Preference */}
-          <div className="space-y-2">
-            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
-              Weekly Cooperative Mission
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {WEEKLY_MISSION_PREVIEWS.map((m) => {
-                const isSelected = weeklyMissionPreference === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setWeeklyMissionPreference(m.id);
-                      playSound('click', soundEnabled);
-                    }}
-                    className={`p-3 rounded-[2px] border text-left flex items-start gap-3 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
-                        : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                    }`}
-                  >
-                    <div className="p-2 rounded-[2px] bg-[#08080A] border border-[#24242C] shrink-0">
-                      {m.icon}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-mono font-bold text-[#FAFAFA]">{m.title}</span>
-                        <span className="text-[10px] font-mono uppercase text-[#DC2626] shrink-0">
-                          {m.category}
+              {/* Focus Category */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
+                  Guild Focus
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {FOCUS_OPTIONS.map((fId) => {
+                    const f = FOCUS_META[fId];
+                    const isSelected = focus === fId;
+                    return (
+                      <button
+                        key={fId}
+                        type="button"
+                        onClick={() => {
+                          setFocus(fId);
+                          playSound('click', soundEnabled);
+                        }}
+                        className={`p-2.5 rounded-[2px] border text-left flex items-start gap-2 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
+                            : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
+                        }`}
+                      >
+                        <span className={`mt-0.5 shrink-0 ${isSelected ? 'text-[#DC2626]' : 'text-[#71717A]'}`}>
+                          {f.icon}
                         </span>
-                      </div>
-                      <p className="text-[11px] text-[#71717A] mt-0.5">{m.targetDesc}</p>
-                      <span className="text-[10px] font-mono text-[#A1A1AA] block mt-1 tabular-nums">
-                        {m.rewards}
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-mono font-bold leading-tight">{f.label}</div>
+                          <div className="text-[10px] text-[#71717A] mt-0.5 truncate">{f.desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Inaugural Weekly Operation */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
+                  Inaugural Weekly Operation
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {WEEKLY_MISSION_PREVIEWS.map((m) => {
+                    const isSelected = weeklyMissionPreference === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setWeeklyMissionPreference(m.id);
+                          playSound('click', soundEnabled);
+                        }}
+                        className={`p-3 rounded-[2px] border text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
+                            : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
+                        }`}
+                      >
+                        <div className="p-1.5 rounded-[2px] bg-[#08080A] border border-[#24242C] shrink-0">
+                          {m.icon}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-mono font-bold text-[#FAFAFA]">{m.title}</div>
+                          <p className="text-[11px] text-[#71717A] mt-0.5">{m.targetDesc}</p>
+                          <span className="text-[10px] font-mono text-[#A1A1AA] block mt-1 tabular-nums">
+                            {m.rewards}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Capacity */}
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA] tabular-nums">
+                  <span className="uppercase tracking-wider font-semibold">Roster Capacity</span>
+                  <span className="text-[#FAFAFA] font-bold">{maxMembers} Slots</span>
+                </div>
+                <div className="flex gap-2">
+                  {[15, 25, 40].map((cap) => (
+                    <button
+                      key={cap}
+                      type="button"
+                      onClick={() => setMaxMembers(cap)}
+                      className={`flex-1 py-2 rounded-[2px] border text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                        maxMembers === cap
+                          ? 'border-[#DC2626] bg-[#DC2626] text-white font-bold'
+                          : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
+                      }`}
+                    >
+                      {cap} Slots
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 2: INTERACTIVE SVG EMBLEM DESIGNER */}
+          {step === 2 && (
+            <GuildEmblemDesigner
+              value={emblemConfig}
+              onChange={(next) => {
+                setEmblemConfig(next);
+                playSound('click', soundEnabled);
+              }}
+              tier={1}
+            />
+          )}
+
+          {/* STEP 3: REVIEW & CONFIRM */}
+          {step === 3 && (
+            <div className="space-y-4">
+              <GuildTierBanner
+                tierInfo={previewTier}
+                accentColor={emblemConfig.accentColor}
+                className="p-5"
+              >
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                  <GuildEmblemSvg config={emblemConfig} tier={1} size="xl" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-lg font-display font-bold text-[#FAFAFA] tracking-tight">
+                        {name.trim()}
+                      </h3>
+                      <span
+                        className="text-xs font-mono font-bold uppercase"
+                        style={{ color: emblemConfig.accentColor }}
+                      >
+                        [{code.trim().toUpperCase()}]
                       </span>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Emblem Selection */}
-          <div className="space-y-2">
-            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
-              Guild Emblem
-            </label>
-            <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-              {EMBLEMS.map((e) => {
-                const isSelected = emblem === e.id;
-                return (
-                  <button
-                    key={e.id}
-                    type="button"
-                    onClick={() => {
-                      setEmblem(e.id);
-                      playSound('click', soundEnabled);
-                    }}
-                    title={e.label}
-                    className={`p-1.5 rounded-[2px] border flex items-center justify-center transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-[#DC2626] bg-[#19191F]'
-                        : 'border-[#24242C] bg-[#0B0B0E] hover:border-[#383844]'
-                    }`}
-                  >
-                    <GuildEmblemIcon emblem={e.id} color={color} size="sm" />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Accent Selection */}
-          <div className="space-y-2">
-            <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
-              Insignia Tone
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {COLORS.map((c) => {
-                const isSelected = color === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => {
-                      setColor(c.id);
-                      playSound('click', soundEnabled);
-                    }}
-                    className={`px-3 py-1.5 rounded-[2px] border text-xs font-mono flex items-center gap-2 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA] font-bold'
-                        : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                    }`}
-                  >
-                    <span
-                      className="w-2.5 h-2.5 rounded-[1px]"
-                      style={{ backgroundColor: c.hex }}
-                    />
-                    <span>{c.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Visibility & Join Policy */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
-                Visibility
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setVisibility('public')}
-                  className={`p-2.5 rounded-[2px] border text-left flex flex-col gap-1 transition-colors cursor-pointer ${
-                    visibility === 'public'
-                      ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
-                      : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
-                    <Globe className={`w-3.5 h-3.5 ${visibility === 'public' ? 'text-[#DC2626]' : ''}`} />
-                    <span>PUBLIC</span>
+                    {motto.trim() && (
+                      <p className="text-xs font-mono text-[#D4D4D8]">“{motto.trim()}”</p>
+                    )}
+                    <p className="text-xs text-[#A1A1AA] leading-relaxed">{description.trim()}</p>
                   </div>
-                  <span className="text-[10px] text-[#71717A]">Listed in directory</span>
-                </button>
+                </div>
+              </GuildTierBanner>
 
-                <button
-                  type="button"
-                  onClick={() => setVisibility('private')}
-                  className={`p-2.5 rounded-[2px] border text-left flex flex-col gap-1 transition-colors cursor-pointer ${
-                    visibility === 'private'
-                      ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
-                      : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
-                    <Lock className={`w-3.5 h-3.5 ${visibility === 'private' ? 'text-[#DC2626]' : ''}`} />
-                    <span>PRIVATE</span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
+                <div className="p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
+                  <span className="text-[10px] text-[#71717A] uppercase block">Access</span>
+                  <span className="text-[#FAFAFA] font-bold flex items-center gap-1 mt-0.5">
+                    {visibility === 'private' ? (
+                      <>
+                        <Lock className="w-3 h-3 text-[#DC2626]" />
+                        Invite Only
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-3 h-3 text-[#DC2626]" />
+                        {joinPolicy === 'open' ? 'Public Open' : 'Approval'}
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
+                  <span className="text-[10px] text-[#71717A] uppercase block">Focus</span>
+                  <span className="text-[#FAFAFA] font-bold block mt-0.5 truncate">{focus}</span>
+                </div>
+                <div className="p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C] tabular-nums">
+                  <span className="text-[10px] text-[#71717A] uppercase block">Capacity</span>
+                  <span className="text-[#FAFAFA] font-bold block mt-0.5">{maxMembers} Slots</span>
+                </div>
+                <div className="p-3 rounded-[2px] bg-[#0B0B0E] border border-[#24242C]">
+                  <span className="text-[10px] text-[#71717A] uppercase block">Charter Fee</span>
+                  <span className="text-[#FAFAFA] font-bold block mt-0.5">0 Coins</span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-[2px] bg-[#08080A] border border-[#24242C] flex items-start gap-3">
+                <CheckCircle2 className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                <div className="text-xs space-y-0.5">
+                  <div className="font-mono font-bold text-[#FAFAFA]">
+                    Inaugural Operation: {selectedMission.title}
                   </div>
-                  <span className="text-[10px] text-[#71717A]">Invite code only</span>
-                </button>
+                  <p className="text-[#A1A1AA]">
+                    {selectedMission.targetDesc} ({selectedMission.rewards}).
+                  </p>
+                </div>
               </div>
             </div>
+          )}
 
-            <div className="space-y-1.5">
-              <label className="block text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold">
-                Membership Policy
-              </label>
-              <div className="grid grid-cols-2 gap-2">
+          {/* Navigation Footer */}
+          <div className="pt-3 border-t border-[#24242C] flex items-center justify-between gap-3">
+            <div>
+              {step > 1 ? (
                 <button
                   type="button"
-                  onClick={() => setJoinPolicy('open')}
-                  className={`p-2.5 rounded-[2px] border text-left flex flex-col gap-1 transition-colors cursor-pointer ${
-                    joinPolicy === 'open'
-                      ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
-                      : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                  }`}
+                  onClick={() => {
+                    setErrorMessage(null);
+                    setStep((s) => (s === 3 ? 2 : 1));
+                  }}
+                  disabled={isSubmitting}
+                  className="px-4 py-2.5 min-h-[44px] rounded-[2px] bg-[#0B0B0E] border border-[#24242C] hover:border-[#383844] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-xs uppercase tracking-wider flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
-                    <DoorOpen className={`w-3.5 h-3.5 ${joinPolicy === 'open' ? 'text-[#DC2626]' : ''}`} />
-                    <span>OPEN</span>
-                  </div>
-                  <span className="text-[10px] text-[#71717A]">Instant join</span>
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Back</span>
                 </button>
-
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setJoinPolicy('request')}
-                  className={`p-2.5 rounded-[2px] border text-left flex flex-col gap-1 transition-colors cursor-pointer ${
-                    joinPolicy === 'request'
-                      ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA]'
-                      : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                  }`}
+                  onClick={onClose}
+                  disabled={isSubmitting}
+                  className="px-4 py-2.5 min-h-[44px] rounded-[2px] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
-                    <UserCheck className={`w-3.5 h-3.5 ${joinPolicy === 'request' ? 'text-[#DC2626]' : ''}`} />
-                    <span>REQUEST</span>
-                  </div>
-                  <span className="text-[10px] text-[#71717A]">Officer approval</span>
+                  Cancel
                 </button>
-              </div>
+              )}
             </div>
-          </div>
 
-          {/* Member Capacity */}
-          <div className="space-y-1.5 pt-1">
-            <div className="flex justify-between items-center text-[11px] font-mono text-[#A1A1AA] tabular-nums">
-              <span className="uppercase tracking-wider font-semibold">Member Capacity</span>
-              <span className="text-[#FAFAFA] font-bold">{maxMembers} Slots</span>
-            </div>
-            <div className="flex gap-2">
-              {[15, 25, 40].map((cap) => (
-                <button
-                  key={cap}
-                  type="button"
-                  onClick={() => setMaxMembers(cap)}
-                  className={`flex-1 py-2 rounded-[2px] border text-xs font-mono tabular-nums transition-colors cursor-pointer ${
-                    maxMembers === cap
-                      ? 'border-[#DC2626] bg-[#DC2626] text-white font-bold'
-                      : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA] hover:border-[#383844]'
-                  }`}
-                >
-                  {cap} Slots
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Creation Summary */}
-          <div className="p-3.5 rounded-[2px] bg-[#08080A] border border-[#24242C] flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono">
-            <div className="flex items-center gap-2">
-              <span className="text-[#71717A] uppercase tracking-wider">Creation Cost:</span>
-              <span className="text-[#FAFAFA] font-bold">0 Coins</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[#71717A] uppercase tracking-wider">Ownership Limit:</span>
-              <span className="text-[#DC2626] font-bold">1 Active Guild</span>
-            </div>
-          </div>
-
-          {/* Action Buttons */}
-          <div className="pt-3 border-t border-[#24242C] flex items-center gap-3 justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-4 py-2.5 min-h-[44px] rounded-[2px] text-[#A1A1AA] hover:text-[#FAFAFA] font-mono text-xs uppercase tracking-wider transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-5 py-2.5 min-h-[44px] rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isSubmitting ? 'Creating Guild...' : 'Create Guild'}</span>
-            </button>
+            {step < 3 ? (
+              <button
+                type="button"
+                onClick={handleNextStep}
+                disabled={!meetsLevelReq}
+                className="px-5 py-2.5 min-h-[44px] rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <span>{step === 1 ? 'Design Emblem' : 'Review Charter'}</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={isSubmitting || !meetsLevelReq}
+                className="px-5 py-2.5 min-h-[44px] rounded-[2px] bg-[#DC2626] hover:bg-[#B91C1C] text-white font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isSubmitting ? 'Establishing Guild...' : 'Found Guild'}</span>
+              </button>
+            )}
           </div>
         </form>
       </div>

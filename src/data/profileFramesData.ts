@@ -1,5 +1,6 @@
 import { AppState, ProfileFrame } from '../types';
 import { FRAME_RARITY_COIN_PRICES } from './progressionData';
+import { getSystemFragmentStats } from './systemFragmentsData';
 
 export const DEFAULT_FRAME_ID = 'frame_default';
 
@@ -9,6 +10,9 @@ const LEGACY_FRAME_ID_ALIASES: Record<string, string> = {
 };
 
 export const ALL_PROFILE_FRAMES: ProfileFrame[] = [
+  // =========================================================================
+  // EXISTING 10 FRAMES — PRESERVED VERBATIM (IDs, names, rarities, costs, gates)
+  // =========================================================================
   {
     id: 'frame_default',
     name: 'Standard Operative',
@@ -131,8 +135,167 @@ export const ALL_PROFILE_FRAMES: ProfileFrame[] = [
     animated: true,
     borderStyle: 'border-2 border-[#FAFAFA]',
     glowColor: '#DC2626'
+  },
+
+  // =========================================================================
+  // NEW ULTRA-PREMIUM COLLECTIBLE SERIES (9 LAYERED SVG FRAMES)
+  // =========================================================================
+  {
+    id: 'frame_frostbound_regent',
+    name: 'Frostbound Regent',
+    description: 'Cold steel-blue crystalline bezel with chamfered glacier facets and calibrated frost highlights.',
+    rarity: 'rare',
+    unlockType: 'coins',
+    unlockRequirement: '5,500 Coins · Lv. 10 + 14-Day Streak',
+    coinCost: 5500,
+    requiredLevel: 10,
+    requiredStreak: 14,
+    premiumSvg: true,
+    motionTier: 'static',
+    borderStyle: 'border-2 border-[#38BDF8]',
+    glowColor: '#38BDF8'
+  },
+  {
+    id: 'frame_circuit_ascendant',
+    name: 'Circuit Ascendant',
+    description: 'Precision etched silicon-slate frame with technical circuit traces and slow traveling data pulses.',
+    rarity: 'epic',
+    unlockType: 'coins',
+    unlockRequirement: '9,500 Coins · Lv. 18 + 20,000 Lifetime Coins Earned',
+    coinCost: 9500,
+    requiredLevel: 18,
+    requiredLifetimeCoins: 20000,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'shimmer',
+    borderStyle: 'border-2 border-[#22D3EE]',
+    glowColor: '#22D3EE'
+  },
+  {
+    id: 'frame_phantom_ronin',
+    name: 'Phantom Ronin',
+    description: 'Smoky dark-forged steel casing with asymmetric katana corner guards and drifting blade-slash highlight.',
+    rarity: 'epic',
+    unlockType: 'coins',
+    unlockRequirement: '11,000 Coins · Lv. 22 + 21-Day Streak or 8 Achievements',
+    coinCost: 11000,
+    requiredLevel: 22,
+    requiredStreak: 21,
+    requiredAchievements: 8,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'shimmer',
+    borderStyle: 'border-2 border-[#E4E4E7]',
+    glowColor: '#DC2626'
+  },
+  {
+    id: 'frame_obsidian_monarch',
+    name: 'Obsidian Monarch',
+    description: 'Smoked black-glass monolith with razor crimson inner edge light, titanium corner brackets, and continuous light sweep.',
+    rarity: 'legendary',
+    unlockType: 'coins',
+    unlockRequirement: '18,000 Coins · Lv. 35 + 45-Day Streak + 35,000 Lifetime Coins',
+    coinCost: 18000,
+    requiredLevel: 35,
+    requiredStreak: 45,
+    requiredLifetimeCoins: 35000,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'sweep',
+    borderStyle: 'border-2 border-[#DC2626]',
+    glowColor: '#DC2626'
+  },
+  {
+    id: 'frame_crimson_reactor',
+    name: 'Crimson Reactor',
+    description: 'Armored industrial reactor housing with recessed containment clamps and a pulsing crimson core.',
+    rarity: 'legendary',
+    unlockType: 'coins',
+    unlockRequirement: '16,500 Coins · Lv. 32 + 10 Achievements + 30,000 Lifetime Coins',
+    coinCost: 16500,
+    requiredLevel: 32,
+    requiredAchievements: 10,
+    requiredLifetimeCoins: 30000,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'sweep',
+    borderStyle: 'border-2 border-[#EF4444]',
+    glowColor: '#EF4444'
+  },
+  {
+    id: 'frame_void_sovereign',
+    name: 'Void Sovereign',
+    description: 'Deep violet-black singularity bezel with embedded star dust and a slow orbiting astral flare.',
+    rarity: 'legendary',
+    unlockType: 'fragments',
+    unlockRequirement: '50 System Fragments + Lv. 25 (Progression Only · Not Purchasable)',
+    requiredFragments: 50,
+    requiredLevel: 25,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'sweep',
+    borderStyle: 'border-2 border-[#8B5CF6]',
+    glowColor: '#8B5CF6'
+  },
+  {
+    id: 'frame_aurum_dominion',
+    name: 'Aurum Dominion',
+    description: 'Brushed sovereign gold alloy bezel with fine engraved linework and continuous gilded specular sweep.',
+    rarity: 'legendary',
+    unlockType: 'coins',
+    unlockRequirement: '22,000 Coins · Lv. 30 + 75,000 Lifetime Coins Earned',
+    coinCost: 22000,
+    requiredLevel: 30,
+    requiredLifetimeCoins: 75000,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'sweep',
+    borderStyle: 'border-2 border-[#F59E0B]',
+    glowColor: '#F59E0B'
+  },
+  {
+    id: 'frame_eclipse_warden',
+    name: 'Eclipse Warden',
+    description: 'Dual-plane solar-eclipse halo with counter-rotating coronal rings and incandescent particle glow.',
+    rarity: 'mythic',
+    unlockType: 'streak',
+    unlockRequirement: '60-Day Streak + 15 Achievements + 3 Legacy Relics (Not Purchasable)',
+    requiredStreak: 60,
+    requiredAchievements: 15,
+    requiredRelicsCount: 3,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'layered',
+    borderStyle: 'border-2 border-[#F59E0B]',
+    glowColor: '#F59E0B'
+  },
+  {
+    id: 'frame_eternal_sovereign',
+    name: 'Eternal Sovereign',
+    description: 'Pinnacle ARISE collectible featuring multi-tiered obsidian-gold rings, rotating celestial halo, and orbital particle aura.',
+    rarity: 'mythic',
+    unlockType: 'legacy',
+    unlockRequirement: 'Lv. 50 + All 5 Relics + 75 Fragments + 100,000 Lifetime Coins (Not Purchasable)',
+    requiredLevel: 50,
+    requiredRelicsCount: 5,
+    requiredFragments: 75,
+    requiredLifetimeCoins: 100000,
+    animated: true,
+    premiumSvg: true,
+    motionTier: 'layered',
+    borderStyle: 'border-2 border-[#FDE047]',
+    glowColor: '#F59E0B'
   }
 ];
+
+export interface FrameGateProgress {
+  label: string;
+  current: number;
+  target: number;
+  met: boolean;
+  percent: number;
+  unit?: string;
+}
 
 export interface FrameEligibilityContext {
   level: number;
@@ -142,12 +305,15 @@ export interface FrameEligibilityContext {
   discoveredFragments: number;
   founderClaimed: boolean;
   allLegacyRelicsUnlocked: boolean;
+  unlockedRelicsCount?: number;
+  lifetimeCoinsEarned?: number;
 }
 
 export interface FrameProgressionEvaluation {
   eligible: boolean;
   progressLabel?: string;
   requirementError?: string;
+  gates?: FrameGateProgress[];
 }
 
 export interface FramePurchaseEvaluation {
@@ -156,6 +322,7 @@ export interface FramePurchaseEvaluation {
   coinCost?: number;
   progressLabel?: string;
   requirementError?: string;
+  gates?: FrameGateProgress[];
 }
 
 export function normalizeFrameId(frameId?: string | null): string {
@@ -196,16 +363,20 @@ export function isFrameOwned(frameId: string, unlockedFrames?: string[]): boolea
 }
 
 export function extractFrameEligibilityContext(state: Partial<AppState>): FrameEligibilityContext {
-  const discoveredFragments = (state.systemFragments || []).filter(
-    (f) => f.discoveryDate !== null
-  ).length;
+  const discoveredFragments = getSystemFragmentStats(state.systemFragments).foundCount;
   const unlockedAchievementsCount = (state.achievements || []).filter(
     (a) => a.unlocked
   ).length;
   const relics = state.legacyTree?.relics || [];
+  const unlockedRelicsCount = relics.filter((r) => r.unlocked).length;
   const allLegacyRelicsUnlocked =
     Boolean(state.legacyTree?.isEternalAwakened) ||
     (relics.length >= 5 && relics.every((r) => r.unlocked));
+  const lifetimeCoinsEarned = Math.max(
+    0,
+    Number(state.character?.lifetimeCoinsEarned ?? 0),
+    Number(state.character?.coins ?? 0)
+  );
 
   return {
     level: state.character?.level || 1,
@@ -214,16 +385,32 @@ export function extractFrameEligibilityContext(state: Partial<AppState>): FrameE
     unlockedAchievementsCount,
     discoveredFragments,
     founderClaimed: Boolean(state.founderClaimed),
-    allLegacyRelicsUnlocked
+    allLegacyRelicsUnlocked,
+    unlockedRelicsCount: allLegacyRelicsUnlocked ? Math.max(5, unlockedRelicsCount) : unlockedRelicsCount,
+    lifetimeCoinsEarned
+  };
+}
+
+function makeGate(
+  label: string,
+  current: number,
+  target: number,
+  unit?: string
+): FrameGateProgress {
+  const safeCurrent = Math.max(0, Math.floor(current));
+  const safeTarget = Math.max(1, Math.floor(target));
+  return {
+    label,
+    current: safeCurrent,
+    target: safeTarget,
+    met: safeCurrent >= safeTarget,
+    percent: Math.min(100, Math.round((safeCurrent / safeTarget) * 100)),
+    unit
   };
 }
 
 /**
  * Evaluate whether a user satisfies the progression gates required to BUY a coin-purchasable frame.
- * Common (1,500 CR): no level gate.
- * Rare (3,500 CR): minimum Level 5.
- * Epic (7,500 CR): minimum Level 15.
- * Legendary (15,000 CR): minimum Level 30 + (30-day streak OR 5 unlocked achievements).
  */
 export function evaluateFramePurchaseEligibility(
   frame: ProfileFrame,
@@ -239,8 +426,10 @@ export function evaluateFramePurchaseEligibility(
 
   const missingGates: string[] = [];
   const progressParts: string[] = [];
+  const gates: FrameGateProgress[] = [];
 
   if (typeof frame.requiredLevel === 'number' && frame.requiredLevel > 1) {
+    gates.push(makeGate('Operative Level', ctx.level, frame.requiredLevel, 'Lv'));
     progressParts.push(`Lv. ${ctx.level} / ${frame.requiredLevel}`);
     if (ctx.level < frame.requiredLevel) {
       missingGates.push(`Level ${frame.requiredLevel} (currently Level ${ctx.level})`);
@@ -253,18 +442,57 @@ export function evaluateFramePurchaseEligibility(
   if (typeof frame.requiredStreak === 'number' && typeof frame.requiredAchievements === 'number') {
     const streakMet = bestStreak >= frame.requiredStreak;
     const achMet = unlockedAchievements >= frame.requiredAchievements;
+    const combinedMet = streakMet || achMet;
+    gates.push({
+      label: `${frame.requiredStreak}d Streak or ${frame.requiredAchievements} Achievements`,
+      current: streakMet ? bestStreak : unlockedAchievements,
+      target: streakMet ? frame.requiredStreak : frame.requiredAchievements,
+      met: combinedMet,
+      percent: Math.min(
+        100,
+        Math.max(
+          Math.round((bestStreak / frame.requiredStreak) * 100),
+          Math.round((unlockedAchievements / frame.requiredAchievements) * 100)
+        )
+      )
+    });
     progressParts.push(
       `${bestStreak}/${frame.requiredStreak}d streak · ${unlockedAchievements}/${frame.requiredAchievements} achievements`
     );
-    if (!streakMet && !achMet) {
+    if (!combinedMet) {
       missingGates.push(
         `a ${frame.requiredStreak}-day streak (${bestStreak}/${frame.requiredStreak}) or ${frame.requiredAchievements} achievements (${unlockedAchievements}/${frame.requiredAchievements})`
       );
     }
-  } else if (typeof frame.requiredStreak === 'number') {
-    progressParts.push(`${bestStreak} / ${frame.requiredStreak}d streak`);
-    if (bestStreak < frame.requiredStreak) {
-      missingGates.push(`a ${frame.requiredStreak}-day streak (${bestStreak}/${frame.requiredStreak})`);
+  } else {
+    if (typeof frame.requiredStreak === 'number') {
+      gates.push(makeGate('Longest Streak', bestStreak, frame.requiredStreak, 'd'));
+      progressParts.push(`${bestStreak} / ${frame.requiredStreak}d streak`);
+      if (bestStreak < frame.requiredStreak) {
+        missingGates.push(`a ${frame.requiredStreak}-day streak (${bestStreak}/${frame.requiredStreak})`);
+      }
+    }
+    if (typeof frame.requiredAchievements === 'number') {
+      gates.push(makeGate('Achievements', unlockedAchievements, frame.requiredAchievements));
+      progressParts.push(`${unlockedAchievements} / ${frame.requiredAchievements} achievements`);
+      if (unlockedAchievements < frame.requiredAchievements) {
+        missingGates.push(
+          `${frame.requiredAchievements} achievements (${unlockedAchievements}/${frame.requiredAchievements})`
+        );
+      }
+    }
+  }
+
+  if (typeof frame.requiredLifetimeCoins === 'number' && frame.requiredLifetimeCoins > 0) {
+    const lifetimeCoins = Math.max(0, ctx.lifetimeCoinsEarned ?? 0);
+    gates.push(makeGate('Lifetime Coins', lifetimeCoins, frame.requiredLifetimeCoins, 'CR'));
+    progressParts.push(
+      `${lifetimeCoins.toLocaleString()} / ${frame.requiredLifetimeCoins.toLocaleString()} lifetime coins`
+    );
+    if (lifetimeCoins < frame.requiredLifetimeCoins) {
+      missingGates.push(
+        `${frame.requiredLifetimeCoins.toLocaleString()} lifetime coins earned (${lifetimeCoins.toLocaleString()}/${frame.requiredLifetimeCoins.toLocaleString()})`
+      );
     }
   }
 
@@ -274,7 +502,8 @@ export function evaluateFramePurchaseEligibility(
       eligible: false,
       coinCost: frame.coinCost,
       progressLabel: progressParts.join(' · '),
-      requirementError: `${frame.name} requires ${missingGates.join(' and ')} before coin purchase.`
+      requirementError: `${frame.name} requires ${missingGates.join(' and ')} before coin purchase.`,
+      gates
     };
   }
 
@@ -282,7 +511,8 @@ export function evaluateFramePurchaseEligibility(
     purchasable: true,
     eligible: true,
     coinCost: frame.coinCost,
-    progressLabel: progressParts.length > 0 ? progressParts.join(' · ') : 'Eligible for Unlock'
+    progressLabel: progressParts.length > 0 ? progressParts.join(' · ') : 'Eligible for Unlock',
+    gates
   };
 }
 
@@ -295,7 +525,7 @@ export function evaluateFrameProgression(
   ctx: FrameEligibilityContext
 ): FrameProgressionEvaluation {
   if (frame.unlockType === 'default') {
-    return { eligible: true, progressLabel: 'Default Unlock' };
+    return { eligible: true, progressLabel: 'Default Unlock', gates: [] };
   }
 
   if (isFrameCoinPurchasable(frame)) {
@@ -303,41 +533,8 @@ export function evaluateFrameProgression(
     return {
       eligible: false,
       progressLabel: purchaseEval.progressLabel,
-      requirementError: purchaseEval.requirementError || frame.unlockRequirement
-    };
-  }
-
-  if (frame.unlockType === 'level' && typeof frame.requiredLevel === 'number') {
-    const eligible = ctx.level >= frame.requiredLevel;
-    return {
-      eligible,
-      progressLabel: `Level ${ctx.level} / ${frame.requiredLevel}`,
-      requirementError: eligible
-        ? undefined
-        : `Reach Level ${frame.requiredLevel} to unlock ${frame.name} (currently Level ${ctx.level}).`
-    };
-  }
-
-  if (frame.unlockType === 'streak' && typeof frame.requiredStreak === 'number') {
-    const bestStreak = Math.max(ctx.currentStreak, ctx.longestStreak);
-    const eligible = bestStreak >= frame.requiredStreak;
-    return {
-      eligible,
-      progressLabel: `${bestStreak} / ${frame.requiredStreak} Days`,
-      requirementError: eligible
-        ? undefined
-        : `Maintain a ${frame.requiredStreak}-day streak to unlock ${frame.name} (current best: ${bestStreak} days).`
-    };
-  }
-
-  if (frame.unlockType === 'fragments' && typeof frame.requiredFragments === 'number') {
-    const eligible = ctx.discoveredFragments >= frame.requiredFragments;
-    return {
-      eligible,
-      progressLabel: `${ctx.discoveredFragments} / ${frame.requiredFragments} Fragments`,
-      requirementError: eligible
-        ? undefined
-        : `Collect all ${frame.requiredFragments} System Fragments to unlock ${frame.name} (${ctx.discoveredFragments}/${frame.requiredFragments} discovered).`
+      requirementError: purchaseEval.requirementError || frame.unlockRequirement,
+      gates: purchaseEval.gates
     };
   }
 
@@ -348,33 +545,106 @@ export function evaluateFrameProgression(
       progressLabel: eligible ? 'Founder Verified' : 'Founder Collection Only',
       requirementError: eligible
         ? undefined
-        : 'Founder Vanguard 001 is restricted to verified Founder Collection accounts and cannot be purchased.'
+        : 'Founder Vanguard 001 is restricted to verified Founder Collection accounts and cannot be purchased.',
+      gates: [makeGate('Founder Allocation', eligible ? 1 : 0, 1)]
     };
   }
 
-  if (frame.unlockType === 'legacy') {
-    const eligible = ctx.allLegacyRelicsUnlocked;
+  // Compound pure-progression gate evaluator (supports single and multi-gate progression frames)
+  const gates: FrameGateProgress[] = [];
+  const missing: string[] = [];
+  const parts: string[] = [];
+
+  if (typeof frame.requiredLevel === 'number' && frame.requiredLevel > 1) {
+    gates.push(makeGate('Operative Level', ctx.level, frame.requiredLevel, 'Lv'));
+    parts.push(`Level ${ctx.level} / ${frame.requiredLevel}`);
+    if (ctx.level < frame.requiredLevel) {
+      missing.push(`Level ${frame.requiredLevel} (currently Level ${ctx.level})`);
+    }
+  }
+
+  const bestStreak = Math.max(ctx.currentStreak, ctx.longestStreak);
+  if (typeof frame.requiredStreak === 'number') {
+    gates.push(makeGate('Longest Streak', bestStreak, frame.requiredStreak, 'd'));
+    parts.push(`${bestStreak} / ${frame.requiredStreak} Days`);
+    if (bestStreak < frame.requiredStreak) {
+      missing.push(`a ${frame.requiredStreak}-day streak (current best: ${bestStreak} days)`);
+    }
+  }
+
+  const unlockedAchievements = ctx.unlockedAchievementsCount || 0;
+  if (typeof frame.requiredAchievements === 'number') {
+    gates.push(makeGate('Achievements', unlockedAchievements, frame.requiredAchievements));
+    parts.push(`${unlockedAchievements} / ${frame.requiredAchievements} Achievements`);
+    if (unlockedAchievements < frame.requiredAchievements) {
+      missing.push(`${frame.requiredAchievements} achievements (${unlockedAchievements}/${frame.requiredAchievements})`);
+    }
+  }
+
+  if (typeof frame.requiredFragments === 'number') {
+    gates.push(makeGate('System Fragments', ctx.discoveredFragments, frame.requiredFragments));
+    parts.push(`${ctx.discoveredFragments} / ${frame.requiredFragments} Fragments`);
+    if (ctx.discoveredFragments < frame.requiredFragments) {
+      missing.push(
+        `${frame.requiredFragments} System Fragments (${ctx.discoveredFragments}/${frame.requiredFragments} discovered)`
+      );
+    }
+  }
+
+  const relicsCount = ctx.allLegacyRelicsUnlocked
+    ? Math.max(5, ctx.unlockedRelicsCount ?? 5)
+    : Math.max(0, ctx.unlockedRelicsCount ?? 0);
+
+  if (typeof frame.requiredRelicsCount === 'number') {
+    gates.push(makeGate('Legacy Relics', relicsCount, frame.requiredRelicsCount));
+    parts.push(`${relicsCount} / ${frame.requiredRelicsCount} Relics`);
+    if (relicsCount < frame.requiredRelicsCount) {
+      missing.push(`${frame.requiredRelicsCount} Legacy Relics (${relicsCount}/${frame.requiredRelicsCount})`);
+    }
+  } else if (frame.unlockType === 'legacy') {
+    gates.push(makeGate('Legacy Relics', ctx.allLegacyRelicsUnlocked ? 5 : relicsCount, 5));
+    parts.push(ctx.allLegacyRelicsUnlocked ? 'All 5 Relics Awakened' : `${relicsCount} / 5 Relics`);
+    if (!ctx.allLegacyRelicsUnlocked) {
+      missing.push('all 5 Legacy Relics');
+    }
+  }
+
+  if (typeof frame.requiredLifetimeCoins === 'number' && frame.requiredLifetimeCoins > 0) {
+    const lifetimeCoins = Math.max(0, ctx.lifetimeCoinsEarned ?? 0);
+    gates.push(makeGate('Lifetime Coins', lifetimeCoins, frame.requiredLifetimeCoins, 'CR'));
+    parts.push(`${lifetimeCoins.toLocaleString()} / ${frame.requiredLifetimeCoins.toLocaleString()} Lifetime Coins`);
+    if (lifetimeCoins < frame.requiredLifetimeCoins) {
+      missing.push(
+        `${frame.requiredLifetimeCoins.toLocaleString()} lifetime coins earned (${lifetimeCoins.toLocaleString()}/${frame.requiredLifetimeCoins.toLocaleString()})`
+      );
+    }
+  }
+
+  if (gates.length === 0) {
     return {
-      eligible,
-      progressLabel: eligible ? 'All 5 Relics Awakened' : 'Requires 5 Legacy Relics',
-      requirementError: eligible
-        ? undefined
-        : 'Awaken the Eternal Legacy Tree by unlocking all 5 Legacy Relics.'
+      eligible: false,
+      progressLabel: frame.unlockRequirement,
+      requirementError: `Unlock requirement not met: ${frame.unlockRequirement}`,
+      gates: []
     };
   }
 
+  const eligible = missing.length === 0;
   return {
-    eligible: false,
-    progressLabel: frame.unlockRequirement,
-    requirementError: `Unlock requirement not met: ${frame.unlockRequirement}`
+    eligible,
+    progressLabel: parts.join(' · '),
+    requirementError: eligible
+      ? undefined
+      : `Unlock ${frame.name} by reaching ${missing.join(' and ')}.`,
+    gates
   };
 }
 
 /**
  * Reconciles a user's persisted `unlockedFrames` with canonical catalog IDs and pure progression unlocks:
  * - Always guarantees `frame_default` is owned.
- * - Preserves ALL legitimately owned frames (including pre-rebalance owned frames — never revokes cosmetics!).
- * - Automatically adds newly earned pure progression frames (`frame_commander` at Lv20, `frame_origin` at 100 fragments, `frame_eternal` at 5 relics, `frame_founder` when founderClaimed).
+ * - Preserves ALL legitimately owned frames (never revokes previously earned or purchased cosmetics).
+ * - Automatically adds newly earned pure progression frames when real conditions are met.
  * - Strips unauthorized `frame_founder` if `founderClaimed` is false.
  */
 export function resolveAuthorizedFrames(

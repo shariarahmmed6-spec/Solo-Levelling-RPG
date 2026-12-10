@@ -64,6 +64,7 @@ import type { CinematicEventPayload } from './components/CinematicTakeover';
 import { DEFAULT_LIFESPAN_YEARS, sanitizeLifespanYears } from './utils/lifeHorizon';
 import {
   advanceFocusTimerTick,
+  buildCanonicalFocusAggregates,
   computeRemainingSeconds,
   createDefaultFocusCommandData,
   formatCountdownMMSS,
@@ -78,7 +79,13 @@ import {
   normalizeDailyPlanData
 } from './data/dailyPlanData';
 import { getConnectedGoalLabel, parseQuestDisplay } from './utils/questDisplay';
-import { INITIAL_SYSTEM_FRAGMENTS, evaluateSystemFragments } from './data/systemFragmentsData';
+import {
+  evaluateSystemFragments,
+  getSystemFragmentStats,
+  isFragmentDiscovered,
+  mergeSystemFragments,
+  normalizeSystemFragments
+} from './data/systemFragmentsData';
 import {
   getThemeCatalogItem,
   isThemeUnlocked,
@@ -125,7 +132,9 @@ import {
   reconcileUserGoalsAndQuestsInCloud,
   fetchUserGoalsFromCloud,
   fetchPersonalTasksFromCloud,
-  commitPersonalTasksBatchToCloud
+  commitPersonalTasksBatchToCloud,
+  fetchFocusAggregatesFromCloud,
+  syncFocusAggregatesToCloud
 } from './services/firebase';
 import { User, onAuthStateChanged } from 'firebase/auth';
 
@@ -362,10 +371,7 @@ export function normalizeHydratedAppState(raw: any): AppState {
         },
     lifeReflections: raw.lifeReflections && typeof raw.lifeReflections === 'object' ? raw.lifeReflections : {},
     lifeHistoryArchive: raw.lifeHistoryArchive && typeof raw.lifeHistoryArchive === 'object' ? raw.lifeHistoryArchive : {},
-    systemFragments:
-      Array.isArray(raw.systemFragments) && raw.systemFragments.length > 0
-        ? raw.systemFragments
-        : INITIAL_SYSTEM_FRAGMENTS,
+    systemFragments: normalizeSystemFragments(raw.systemFragments),
     founderClaimed: raw.founderClaimed ?? false,
     crateHistory: Array.isArray(raw.crateHistory) ? raw.crateHistory : [],
     crateClaims: Array.isArray(raw.crateClaims) ? raw.crateClaims : [],
@@ -513,7 +519,7 @@ export function normalizeHydratedAppState(raw: any): AppState {
 
   const { updatedFragments } = evaluateSystemFragments(parsed);
   parsed.systemFragments = updatedFragments;
-  const discoveredCount = updatedFragments.filter(f => f.discoveryDate !== null).length;
+  const discoveredCount = getSystemFragmentStats(updatedFragments).foundCount;
 
   if (!parsed.legacyTree) parsed.legacyTree = INITIAL_LEGACY_TREE;
   const { updatedTree: evaluatedTree } = evaluateLegacyTree(parsed, { initializeSeen: true });
@@ -881,6 +887,12 @@ export default function App() {
         } catch (taskFetchErr) {
           console.warn('[App] Cloud personal tasks subcollection check:', taskFetchErr);
         }
+        let cloudFocusAggregates = null;
+        try {
+          cloudFocusAggregates = await fetchFocusAggregatesFromCloud(user);
+        } catch (aggFetchErr) {
+          console.warn('[App] Cloud focus aggregates check:', aggFetchErr);
+        }
 
         if (cloudData?.gameState?.character) {
           const authoritativeGoals =
@@ -900,8 +912,23 @@ export default function App() {
                 )
               : normalizeDailyPlanData(cloudData.gameState.dailyPlan, getTodayDateString(), user.uid);
 
+          const normalizedCloudFocus = normalizeFocusCommandData(cloudData.gameState.focusCommand);
+          const mergedCloudAggregates = buildCanonicalFocusAggregates(
+            normalizedCloudFocus.sessions,
+            cloudFocusAggregates || normalizedCloudFocus.aggregates,
+            user.uid
+          );
+
           const mergedGameState: AppState = {
             ...cloudData.gameState,
+            focusCommand: {
+              ...normalizedCloudFocus,
+              aggregates: mergedCloudAggregates
+            },
+            systemFragments:
+              !isDifferentUser && stateRef.current.character
+                ? mergeSystemFragments(cloudData.gameState.systemFragments, stateRef.current.systemFragments)
+                : normalizeSystemFragments(cloudData.gameState.systemFragments),
             dailyPlan: authoritativeDailyPlan,
             character: {
               ...cloudData.gameState.character,
@@ -924,10 +951,24 @@ export default function App() {
               handleImportState(reconciledMerged);
               localStorage.setItem('arise_last_cloud_sync', cloudData.lastSyncedAt);
             } else {
-              // Ensure current session is reconciled cleanly against authoritative goals and cloud tasks
+              // Ensure current session is reconciled cleanly against authoritative goals, cloud tasks, focus aggregates, and fragments
+              const localFocus = normalizeFocusCommandData(stateRef.current.focusCommand);
+              const canonicalLocalAggregates = buildCanonicalFocusAggregates(
+                localFocus.sessions,
+                cloudFocusAggregates || localFocus.aggregates,
+                user.uid
+              );
               const reconciledLocal = reconcileGoalsAndQuests(
                 {
                   ...stateRef.current,
+                  focusCommand: {
+                    ...localFocus,
+                    aggregates: canonicalLocalAggregates
+                  },
+                  systemFragments: mergeSystemFragments(
+                    stateRef.current.systemFragments,
+                    cloudData.gameState.systemFragments
+                  ),
                   dailyPlan:
                     cloudPersonalTasks.length > 0 &&
                     (stateRef.current.dailyPlan?.tasks?.length ?? 0) === 0
@@ -939,6 +980,9 @@ export default function App() {
               ).newState;
               stateRef.current = reconciledLocal;
               setState(reconciledLocal);
+              if (!cloudFocusAggregates && canonicalLocalAggregates.accountedSessionIds.length > 0) {
+                syncFocusAggregatesToCloud(user, canonicalLocalAggregates).catch(() => {});
+              }
             }
           }
         } else if (isDifferentUser) {
@@ -951,9 +995,19 @@ export default function App() {
           setActiveTab('dashboard');
         } else if (stateRef.current.character) {
           // Signed-in user with local profile but no Firestore doc yet: initialize profile, goals, and tasks atomically
+          const localFocus = normalizeFocusCommandData(stateRef.current.focusCommand);
+          const canonicalInitAggregates = buildCanonicalFocusAggregates(
+            localFocus.sessions,
+            localFocus.aggregates,
+            user.uid
+          );
           const reconciledInit = reconcileGoalsAndQuests(
             {
               ...stateRef.current,
+              focusCommand: {
+                ...localFocus,
+                aggregates: canonicalInitAggregates
+              },
               dailyPlan: normalizeDailyPlanData(stateRef.current.dailyPlan, getTodayDateString(), user.uid)
             },
             getTodayDateString(),
@@ -964,6 +1018,9 @@ export default function App() {
           const savedAt = await commitGoalSyncBatchToCloud(user, reconciledInit);
           if ((reconciledInit.dailyPlan?.tasks?.length ?? 0) > 0) {
             await commitPersonalTasksBatchToCloud(user, reconciledInit.dailyPlan!.tasks);
+          }
+          if (canonicalInitAggregates.accountedSessionIds.length > 0) {
+            await syncFocusAggregatesToCloud(user, canonicalInitAggregates).catch(() => {});
           }
           localStorage.setItem('arise_last_cloud_sync', savedAt);
         }
@@ -1271,7 +1328,7 @@ export default function App() {
           weeklyStreak: 1,
           monthlyStreak: 1
         },
-        systemFragments: prev.systemFragments || INITIAL_SYSTEM_FRAGMENTS,
+        systemFragments: normalizeSystemFragments(prev.systemFragments),
         founderClaimed: prev.founderClaimed || false
       };
 
@@ -2057,9 +2114,7 @@ export default function App() {
     theme: ThemeMode
   ): Promise<{ success: boolean; error?: string }> => {
     const current = stateRef.current;
-    const discoveredCount = (current.systemFragments || []).filter(
-      f => f.discoveryDate !== null
-    ).length;
+    const discoveredCount = getSystemFragmentStats(current.systemFragments).foundCount;
     const unlockedList = current.character?.unlockedThemes || STANDARD_FREE_THEMES;
 
     if (!isThemeUnlocked(theme, unlockedList, discoveredCount)) {
@@ -2443,8 +2498,8 @@ export default function App() {
       setState(prev => {
         if (!prev.character) return prev;
         const currentTitles = Array.from(new Set([...prev.character.titles, 'System Founder']));
-        const fragments = (prev.systemFragments || INITIAL_SYSTEM_FRAGMENTS).map(f =>
-          f.number === 1 && !f.discoveryDate ? { ...f, discoveryDate: today } : f
+        const fragments = normalizeSystemFragments(prev.systemFragments).map(f =>
+          f.number === 1 && !isFragmentDiscovered(f) ? { ...f, discoveryDate: today } : f
         );
 
         return {
@@ -2481,9 +2536,7 @@ export default function App() {
   const handleActivateOriginProtocol = () => {
     setState(prev => {
       if (!prev.character) return prev;
-      const discoveredCount = (prev.systemFragments || []).filter(
-        f => f.discoveryDate !== null
-      ).length;
+      const discoveredCount = getSystemFragmentStats(prev.systemFragments).foundCount;
       if (discoveredCount < ORIGIN_REQUIRED_FRAGMENTS) return prev;
 
       const currentTitles = [...prev.character.titles];
@@ -2524,7 +2577,7 @@ export default function App() {
   useEffect(() => {
     if (!state.character) return;
     const evalRes = evaluateSystemFragments(state);
-    const discoveredCount = evalRes.updatedFragments.filter(f => f.discoveryDate !== null).length;
+    const discoveredCount = getSystemFragmentStats(evalRes.updatedFragments).foundCount;
     const hasOriginUnlocked = (state.character.unlockedThemes || []).includes('origin-protocol');
     const shouldUnlockOrigin = discoveredCount >= ORIGIN_REQUIRED_FRAGMENTS && !hasOriginUnlocked;
 
@@ -2532,7 +2585,7 @@ export default function App() {
       ...state,
       systemFragments: evalRes.updatedFragments
     });
-    const { normalizedUnlocked, newlyEarnedProgressionFrames } = resolveAuthorizedFrames(
+    const { newlyEarnedProgressionFrames } = resolveAuthorizedFrames(
       state.character.unlockedFrames,
       frameCtx
     );
@@ -2542,36 +2595,66 @@ export default function App() {
       shouldUnlockOrigin ||
       newlyEarnedProgressionFrames.length > 0
     ) {
+      let triggeredOriginUnlock = false;
       setState(prev => {
         if (!prev.character) return prev;
+        const latestEval = evaluateSystemFragments(prev);
+        const latestCount = getSystemFragmentStats(latestEval.updatedFragments).foundCount;
+        const latestFrameCtx = extractFrameEligibilityContext({
+          ...prev,
+          systemFragments: latestEval.updatedFragments
+        });
+        const {
+          normalizedUnlocked: latestUnlockedFrames,
+          newlyEarnedProgressionFrames: latestNewFrames
+        } = resolveAuthorizedFrames(prev.character.unlockedFrames, latestFrameCtx);
+
         const baseThemes = Array.from(
           new Set([...STANDARD_FREE_THEMES, ...(prev.character.unlockedThemes || [])])
         );
-        const nextThemes =
-          discoveredCount >= ORIGIN_REQUIRED_FRAGMENTS && !baseThemes.includes('origin-protocol')
-            ? [...baseThemes, 'origin-protocol']
-            : baseThemes;
+        const shouldAddOrigin =
+          latestCount >= ORIGIN_REQUIRED_FRAGMENTS && !baseThemes.includes('origin-protocol');
+        if (shouldAddOrigin) {
+          triggeredOriginUnlock = true;
+        }
+        const nextThemes = shouldAddOrigin ? [...baseThemes, 'origin-protocol'] : baseThemes;
+
+        if (
+          latestEval.newlyDiscovered.length === 0 &&
+          !shouldAddOrigin &&
+          latestNewFrames.length === 0
+        ) {
+          return prev;
+        }
 
         const nextFrames = Array.from(
           new Set([
             DEFAULT_FRAME_ID,
             ...(prev.character.unlockedFrames || []),
-            ...normalizedUnlocked
+            ...latestUnlockedFrames
           ])
         );
 
-        return {
+        const nextState: AppState = {
           ...prev,
-          systemFragments: evalRes.updatedFragments,
+          systemFragments: latestEval.updatedFragments,
           character: {
             ...prev.character,
             unlockedThemes: nextThemes,
             unlockedFrames: nextFrames
           }
         };
+
+        stateRef.current = nextState;
+        try {
+          localStorage.setItem('solo-leveling-state', JSON.stringify(nextState));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return nextState;
       });
 
-      if (shouldUnlockOrigin && firebaseUser) {
+      if ((shouldUnlockOrigin || triggeredOriginUnlock) && firebaseUser) {
         unlockOriginThemeWithTransaction(firebaseUser).catch(err => {
           console.warn('[App] Origin fragment cloud unlock failed:', err);
         });
@@ -2580,6 +2663,8 @@ export default function App() {
   }, [
     state.character?.level,
     state.character?.coins,
+    state.character?.lifetimeCoinsEarned,
+    state.character?.energy,
     state.character?.equippedFrame,
     state.character?.unlockedThemes,
     state.character?.unlockedFrames,
@@ -2590,12 +2675,21 @@ export default function App() {
     state.streak?.longestStreak,
     state.legacyTree?.isEternalAwakened,
     state.legacyTree?.relics,
-    state.fitnessLogs?.length,
-    state.learningLogs?.length,
-    state.businessLogs?.length,
-    state.faithLogs?.length,
-    state.quests?.filter(q => q.completed).length,
-    state.bossBattle?.completed,
+    state.fitnessLogs,
+    state.learningLogs,
+    state.businessLogs,
+    state.faithLogs,
+    state.focusCommand?.sessions,
+    state.quests,
+    state.dailyPlan?.tasks,
+    state.lifeHistoryArchive,
+    state.lifeReflections,
+    state.personalJourney,
+    state.missions,
+    state.bossBattle,
+    state.crateHistory,
+    state.crateClaims,
+    state.questPlanner,
     state.systemFragments,
     firebaseUser
   ]);
@@ -2853,9 +2947,42 @@ export default function App() {
     const currentPlan = normalizeDailyPlanData(prevSnapshot.dailyPlan, todayStr, uid);
     const nextPlan = normalizeDailyPlanData(updater(currentPlan), todayStr, uid);
 
+    let nextFocusCommand = prevSnapshot.focusCommand
+      ? normalizeFocusCommandData(prevSnapshot.focusCommand)
+      : undefined;
+    const selectedTarget = nextFocusCommand?.selectedTarget;
+    if (nextFocusCommand && selectedTarget?.source === 'task' && selectedTarget.taskId) {
+      const selectedId = selectedTarget.taskId;
+      const wasPersonalTask = currentPlan.tasks.some((t) => t.id === selectedId);
+      const updatedPersonalTask = nextPlan.tasks.find((t) => t.id === selectedId);
+      const deletedByOption = options?.deletedTaskIds?.includes(selectedId);
+
+      if (deletedByOption || (wasPersonalTask && !updatedPersonalTask)) {
+        const prevTask = currentPlan.tasks.find((t) => t.id === selectedId);
+        nextFocusCommand = {
+          ...nextFocusCommand,
+          selectedTarget: null,
+          selectionUnavailableState: {
+            title: prevTask?.title || selectedTarget.title,
+            source: 'task',
+            reason: 'deleted',
+            taskId: selectedId,
+            updatedAt: new Date().toISOString()
+          },
+          selectionClearedNotice: 'Your selected task was deleted.'
+        };
+      } else if (updatedPersonalTask) {
+        nextFocusCommand = {
+          ...nextFocusCommand,
+          selectedTarget: buildFocusTargetFromPersonalTask(updatedPersonalTask)
+        };
+      }
+    }
+
     const nextState: AppState = {
       ...prevSnapshot,
-      dailyPlan: nextPlan
+      dailyPlan: nextPlan,
+      ...(nextFocusCommand ? { focusCommand: nextFocusCommand } : {})
     };
     stateRef.current = nextState;
     setState(nextState);
@@ -2883,6 +3010,7 @@ export default function App() {
       return {
         ...prevFocus,
         selectedTarget: buildFocusTargetFromPersonalTask(task),
+        selectionUnavailableState: null,
         selectionClearedNotice: null
       };
     });
@@ -2918,8 +3046,10 @@ export default function App() {
           title: parsed.title,
           category: mapQuestOrGoalCategoryToFocusCategory(quest.category),
           missionId: quest.missionId,
-          connectedGoalTitle
+          connectedGoalTitle,
+          activityKey: `quest:${quest.id}`
         },
+        selectionUnavailableState: null,
         selectionClearedNotice: null
       };
     });
@@ -3270,6 +3400,7 @@ export default function App() {
               fullState={state}
               onUpdateState={setState}
               soundEnabled={state.settings.soundEnabled}
+              onTriggerCinematic={enqueueCinematic}
             />
           )}
 
@@ -3374,6 +3505,7 @@ export default function App() {
               personalTasks={state.dailyPlan?.tasks || []}
               soundEnabled={state.settings.soundEnabled}
               userId={firebaseUser?.uid}
+              firebaseUser={firebaseUser}
               onUpdateFocusData={handleUpdateFocusData}
               onRecordFocusSession={handleRecordFocusSession}
               onNavigateTab={navigateToTab}
@@ -3411,6 +3543,7 @@ export default function App() {
             <AnalyticsView
               character={state.character}
               xpHistory={state.xpHistory}
+              focusCommand={state.focusCommand}
             />
           )}
 

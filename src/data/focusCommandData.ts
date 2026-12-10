@@ -3,6 +3,8 @@ import {
   FocusCommandData,
   FocusCommandSettings,
   FocusPhase,
+  FocusRunningAggregates,
+  FocusSelectionUnavailableState,
   FocusSessionMode,
   FocusSessionRecord,
   FocusSoundPreferences,
@@ -11,6 +13,19 @@ import {
   FocusTaskCategory,
   FocusTaskPriority
 } from '../types';
+import {
+  applySessionToRunningAggregates,
+  buildCanonicalFocusAggregates,
+  createEmptyFocusRunningAggregates,
+  deduplicateFocusSessions,
+  deriveFocusSelectionActivityKey,
+  deriveSessionActivityKey,
+  getLocalDateStringFromMs,
+  parseLocalDateKey,
+  shiftDateKey
+} from './focusAnalyticsData';
+
+export * from './focusAnalyticsData';
 
 export const FOCUS_ACTIVE_TIMER_STORAGE_KEY = 'arise_focus_active_timer_v1';
 
@@ -109,32 +124,15 @@ export function createDefaultFocusCommandData(): FocusCommandData {
     selectedTarget: null,
     activeTimer: null,
     sessions: [],
-    selectionClearedNotice: null
+    aggregates: createEmptyFocusRunningAggregates(),
+    selectionClearedNotice: null,
+    selectionUnavailableState: null
   };
 }
 
 export function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.round(value)));
-}
-
-export function getLocalDateStringFromMs(ms: number): string {
-  const d = new Date(ms);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-export function parseLocalDateKey(dateStr: string): Date {
-  const [y, m, d] = dateStr.split('-').map((n) => parseInt(n, 10));
-  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
-}
-
-export function shiftDateKey(dateStr: string, deltaDays: number): string {
-  const d = parseLocalDateKey(dateStr);
-  d.setDate(d.getDate() + deltaDays);
-  return getLocalDateStringFromMs(d.getTime());
 }
 
 export function sanitizeFocusSettings(raw?: Partial<FocusCommandSettings> | null): FocusCommandSettings {
@@ -186,7 +184,7 @@ export function normalizeFocusCommandData(raw?: Partial<FocusCommandData> | null
         }))
     : [];
 
-  // Deduplicate sessions by id and sanitize duration bounds
+  // Deduplicate sessions by id, normalize activityKey, and preserve up to 2000 local records (while aggregates retain full lifetime totals)
   const seenSessionIds = new Set<string>();
   const sessions: FocusSessionRecord[] = [];
   if (Array.isArray(raw.sessions)) {
@@ -196,17 +194,19 @@ export function normalizeFocusCommandData(raw?: Partial<FocusCommandData> | null
       const plannedMinutes = clampNumber(s.plannedMinutes, 1, 240, 25);
       const maxAllowedSeconds = plannedMinutes * 60 + 5;
       const actualFocusedSeconds = clampNumber(s.actualFocusedSeconds, 0, maxAllowedSeconds, 0);
-      sessions.push({
+      const normalizedRecord: FocusSessionRecord = {
         ...s,
         phase: 'focus',
         plannedMinutes,
         actualFocusedSeconds,
         actualFocusedMinutes: Math.round((actualFocusedSeconds / 60) * 10) / 10,
         status: s.status === 'completed' ? 'completed' : 'interrupted',
+        activityKey: deriveSessionActivityKey(s),
         xpAwarded: Math.max(0, Math.round(Number(s.xpAwarded) || 0)),
         coinsAwarded: Math.max(0, Math.round(Number(s.coinsAwarded) || 0))
-      });
-      if (sessions.length >= 300) break;
+      };
+      sessions.push(normalizedRecord);
+      if (sessions.length >= 2000) break;
     }
   }
 
@@ -220,13 +220,30 @@ export function normalizeFocusCommandData(raw?: Partial<FocusCommandData> | null
     };
   }
 
+  const normalizedSelectedTarget: FocusTargetSelection | null =
+    raw.selectedTarget && typeof raw.selectedTarget.title === 'string'
+      ? {
+          ...raw.selectedTarget,
+          activityKey: deriveFocusSelectionActivityKey(raw.selectedTarget)
+        }
+      : null;
+
+  const unavailable: FocusSelectionUnavailableState | null =
+    raw.selectionUnavailableState && typeof raw.selectionUnavailableState.title === 'string'
+      ? raw.selectionUnavailableState
+      : null;
+
+  const aggregates = buildCanonicalFocusAggregates(sessions, raw.aggregates);
+
   return {
     settings,
     tasks,
-    selectedTarget: raw.selectedTarget && typeof raw.selectedTarget.title === 'string' ? raw.selectedTarget : null,
+    selectedTarget: normalizedSelectedTarget,
     activeTimer,
     sessions,
-    selectionClearedNotice: typeof raw.selectionClearedNotice === 'string' ? raw.selectionClearedNotice : null
+    aggregates,
+    selectionClearedNotice: typeof raw.selectionClearedNotice === 'string' ? raw.selectionClearedNotice : null,
+    selectionUnavailableState: unavailable
   };
 }
 
@@ -333,10 +350,14 @@ export function startNewFocusTimer(
     ? data.activeTimer?.completedFocusCyclesInStreak ?? 0
     : 0;
 
-  const targetSnapshot: FocusTargetSelection = data.selectedTarget || {
+  const baseTarget: FocusTargetSelection = data.selectedTarget || {
     source: 'free',
     title: 'Focused Deep Work',
     category: 'Personal Development'
+  };
+  const targetSnapshot: FocusTargetSelection = {
+    ...baseTarget,
+    activityKey: deriveFocusSelectionActivityKey(baseTarget)
   };
 
   const activeTimer: FocusActiveTimerState = {
@@ -553,6 +574,7 @@ export function advanceFocusTimerTick(
           startedAt: new Date(timer.startedAtMs).toISOString(),
           endedAt: new Date(exactEndMs).toISOString(),
           status: 'completed',
+          activityKey: deriveFocusSelectionActivityKey(target),
           linkedGoalId: target.goalId,
           linkedGoalTitle: target.connectedGoalTitle,
           linkedMissionId: target.missionId,
@@ -581,8 +603,16 @@ export function advanceFocusTimerTick(
       : data.tasks;
 
     const updatedSessions = newSessionRecord
-      ? [newSessionRecord, ...data.sessions].slice(0, 300)
+      ? [newSessionRecord, ...data.sessions].slice(0, 2000)
       : data.sessions;
+
+    const updatedAggregates = newSessionRecord
+      ? applySessionToRunningAggregates(
+          buildCanonicalFocusAggregates(data.sessions, data.aggregates, userId),
+          newSessionRecord,
+          userId
+        )
+      : buildCanonicalFocusAggregates(data.sessions, data.aggregates, userId);
 
     const autoStartBreak = data.settings.autoStartBreak;
     const nextTimer: FocusActiveTimerState = {
@@ -618,6 +648,7 @@ export function advanceFocusTimerTick(
         ...data,
         tasks: updatedTasks,
         sessions: updatedSessions,
+        aggregates: updatedAggregates,
         activeTimer: nextTimer
       },
       completedFocusSession: newSessionRecord,
@@ -730,6 +761,7 @@ export function stopFocusSessionEarly(
       startedAt: new Date(timer.startedAtMs).toISOString(),
       endedAt: new Date(nowMs).toISOString(),
       status: 'interrupted',
+      activityKey: deriveFocusSelectionActivityKey(target),
       linkedGoalId: target.goalId,
       linkedGoalTitle: target.connectedGoalTitle,
       linkedMissionId: target.missionId,
@@ -739,7 +771,7 @@ export function stopFocusSessionEarly(
       coinsAwarded: 0
     };
 
-    updatedSessions = [interruptedSession, ...data.sessions].slice(0, 300);
+    updatedSessions = [interruptedSession, ...data.sessions].slice(0, 2000);
 
     if (interruptedSession.linkedTaskId) {
       updatedTasks = data.tasks.map((t) =>
@@ -754,11 +786,20 @@ export function stopFocusSessionEarly(
     }
   }
 
+  const updatedAggregates = interruptedSession
+    ? applySessionToRunningAggregates(
+        buildCanonicalFocusAggregates(data.sessions, data.aggregates, userId),
+        interruptedSession,
+        userId
+      )
+    : buildCanonicalFocusAggregates(data.sessions, data.aggregates, userId);
+
   return {
     nextData: {
       ...data,
       tasks: updatedTasks,
       sessions: updatedSessions,
+      aggregates: updatedAggregates,
       activeTimer: null
     },
     interruptedSession
@@ -782,11 +823,16 @@ export interface DailyFocusAnalytics {
   focusStreakDays: number;
 }
 
-export function computeFocusDayStreak(sessions: FocusSessionRecord[], todayKey: string): number {
+export function computeFocusDayStreak(
+  sessions: FocusSessionRecord[],
+  todayKey: string,
+  aggregates?: FocusRunningAggregates | null
+): number {
+  const canonical = buildCanonicalFocusAggregates(sessions, aggregates);
   const daysWithCompleted = new Set<string>();
-  for (const s of sessions) {
-    if (s.status === 'completed' && s.actualFocusedSeconds > 0 && s.date) {
-      daysWithCompleted.add(s.date);
+  for (const [dateKey, bucket] of Object.entries(canonical.daily)) {
+    if (bucket.completedSeconds > 0 && bucket.completedSessions > 0) {
+      daysWithCompleted.add(dateKey);
     }
   }
   if (daysWithCompleted.size === 0) return 0;
@@ -803,14 +849,14 @@ export function computeFocusDayStreak(sessions: FocusSessionRecord[], todayKey: 
 export function computeDailyFocusAnalytics(
   sessions: FocusSessionRecord[],
   settings: FocusCommandSettings,
-  todayKey: string
+  todayKey: string,
+  aggregates?: FocusRunningAggregates | null
 ): DailyFocusAnalytics {
-  const todaySessions = sessions.filter((s) => s.date === todayKey && s.phase === 'focus');
-  const completed = todaySessions.filter((s) => s.status === 'completed');
-  const interrupted = todaySessions.filter((s) => s.status === 'interrupted');
+  const canonical = buildCanonicalFocusAggregates(sessions, aggregates);
+  const todayBucket = canonical.daily[todayKey];
 
-  const completedSeconds = completed.reduce((sum, s) => sum + s.actualFocusedSeconds, 0);
-  const partialSeconds = interrupted.reduce((sum, s) => sum + s.actualFocusedSeconds, 0);
+  const completedSeconds = todayBucket?.completedSeconds || 0;
+  const partialSeconds = todayBucket?.interruptedSeconds || 0;
   const totalSeconds = completedSeconds + partialSeconds;
 
   const totalFocusedMinutes = Math.round(totalSeconds / 60);
@@ -825,12 +871,12 @@ export function computeDailyFocusAnalytics(
     totalFocusedMinutes,
     completedFocusedMinutes,
     partialFocusedMinutes,
-    completedSessions: completed.length,
-    interruptedSessions: interrupted.length,
+    completedSessions: todayBucket?.completedSessions || 0,
+    interruptedSessions: todayBucket?.interruptedSessions || 0,
     dailyTargetMinutes: target,
     remainingMinutes,
     progressPercent,
-    focusStreakDays: computeFocusDayStreak(sessions, todayKey)
+    focusStreakDays: computeFocusDayStreak(sessions, todayKey, canonical)
   };
 }
 
@@ -868,8 +914,12 @@ const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export function computeWeeklyFocusAnalytics(
   sessions: FocusSessionRecord[],
   settings: FocusCommandSettings,
-  todayKey: string
+  todayKey: string,
+  aggregates?: FocusRunningAggregates | null
 ): WeeklyFocusAnalytics {
+  const canonical = buildCanonicalFocusAggregates(sessions, aggregates);
+  const dedupedSessions = deduplicateFocusSessions(sessions);
+
   // Trailing 7-day window (today - 6 .. today) and prior 7-day window (today - 13 .. today - 7)
   const currentWeekDates: string[] = [];
   for (let offset = -6; offset <= 0; offset++) {
@@ -892,26 +942,37 @@ export function computeWeeklyFocusAnalytics(
   let interruptedSessions = 0;
   let prevWeekSeconds = 0;
 
-  for (const s of sessions) {
-    if (s.phase !== 'focus') continue;
-    if (currentWeekSet.has(s.date)) {
-      currentTotalSeconds += s.actualFocusedSeconds;
-      const bucket = byDay.get(s.date)!;
-      bucket.seconds += s.actualFocusedSeconds;
-      if (s.status === 'completed') {
-        completedSessions += 1;
-        bucket.completed += 1;
-      } else {
-        interruptedSessions += 1;
+  for (const [dateKey, bucket] of Object.entries(canonical.daily)) {
+    const secs = bucket.completedSeconds + bucket.interruptedSeconds;
+    if (currentWeekSet.has(dateKey)) {
+      currentTotalSeconds += secs;
+      completedSessions += bucket.completedSessions;
+      interruptedSessions += bucket.interruptedSessions;
+      const dayEntry = byDay.get(dateKey)!;
+      dayEntry.seconds += secs;
+      dayEntry.completed += bucket.completedSessions;
+      if (bucket.categories) {
+        for (const [cat, catSec] of Object.entries(bucket.categories)) {
+          const prev = byCategory.get(cat) || { seconds: 0, sessions: 0 };
+          prev.seconds += catSec;
+          byCategory.set(cat, prev);
+        }
       }
+    } else if (prevWeekDates.has(dateKey)) {
+      prevWeekSeconds += secs;
+    }
+  }
 
+  // Enrich category session counts accurately from deduplicated sessions
+  for (const s of dedupedSessions) {
+    if (currentWeekSet.has(s.date)) {
       const catKey = s.category || 'Personal Development';
-      const catEntry = byCategory.get(catKey) || { seconds: 0, sessions: 0 };
-      catEntry.seconds += s.actualFocusedSeconds;
-      catEntry.sessions += 1;
-      byCategory.set(catKey, catEntry);
-    } else if (prevWeekDates.has(s.date)) {
-      prevWeekSeconds += s.actualFocusedSeconds;
+      const entry = byCategory.get(catKey);
+      if (entry) {
+        entry.sessions += 1;
+      } else {
+        byCategory.set(catKey, { seconds: s.actualFocusedSeconds, sessions: 1 });
+      }
     }
   }
 
@@ -975,11 +1036,12 @@ export function filterFocusSessions(
   filter: FocusHistoryFilter,
   todayKey: string
 ): FocusSessionRecord[] {
-  if (filter === 'all') return sessions;
-  if (filter === 'today') return sessions.filter((s) => s.date === todayKey);
+  const clean = deduplicateFocusSessions(sessions);
+  if (filter === 'all') return clean;
+  if (filter === 'today') return clean.filter((s) => s.date === todayKey);
 
   const cutoff = filter === 'week' ? shiftDateKey(todayKey, -6) : shiftDateKey(todayKey, -29);
-  return sessions.filter((s) => s.date >= cutoff && s.date <= todayKey);
+  return clean.filter((s) => s.date >= cutoff && s.date <= todayKey);
 }
 
 // ==========================================
@@ -1006,29 +1068,48 @@ export interface JourneyFocusSummary {
   milestones: JourneyFocusMilestone[];
 }
 
-export function computeJourneyFocusSummary(sessions: FocusSessionRecord[]): JourneyFocusSummary {
-  const focusOnly = sessions.filter((s) => s.phase === 'focus');
-  const completed = focusOnly.filter((s) => s.status === 'completed');
-  const interrupted = focusOnly.filter((s) => s.status === 'interrupted');
+export function computeJourneyFocusSummary(
+  sessions: FocusSessionRecord[],
+  aggregates?: FocusRunningAggregates | null
+): JourneyFocusSummary {
+  const canonical = buildCanonicalFocusAggregates(sessions, aggregates);
+  const totalSeconds = canonical.totalCompletedSeconds + canonical.totalInterruptedSeconds;
 
-  let totalSeconds = 0;
   let studySeconds = 0;
   let buildingSeconds = 0;
   const activeDays = new Set<string>();
   const catSeconds = new Map<string, number>();
 
-  for (const s of focusOnly) {
-    totalSeconds += s.actualFocusedSeconds;
-    if (s.actualFocusedSeconds > 0 && s.date) activeDays.add(s.date);
-    const catLower = (s.category || '').toLowerCase();
-    if (catLower.includes('academ') || catLower.includes('educat') || catLower.includes('study') || catLower.includes('knowl') || catLower.includes('intel')) {
-      studySeconds += s.actualFocusedSeconds;
+  for (const [dateKey, bucket] of Object.entries(canonical.daily)) {
+    const daySecs = bucket.completedSeconds + bucket.interruptedSeconds;
+    if (daySecs > 0) {
+      activeDays.add(dateKey);
     }
-    if (catLower.includes('program') || catLower.includes('income') || catLower.includes('busin') || catLower.includes('build') || catLower.includes('skill') || catLower.includes('career')) {
-      buildingSeconds += s.actualFocusedSeconds;
+    if (bucket.categories) {
+      for (const [label, catSec] of Object.entries(bucket.categories)) {
+        const catLower = (label || '').toLowerCase();
+        if (
+          catLower.includes('academ') ||
+          catLower.includes('educat') ||
+          catLower.includes('study') ||
+          catLower.includes('knowl') ||
+          catLower.includes('intel')
+        ) {
+          studySeconds += catSec;
+        }
+        if (
+          catLower.includes('program') ||
+          catLower.includes('income') ||
+          catLower.includes('busin') ||
+          catLower.includes('build') ||
+          catLower.includes('skill') ||
+          catLower.includes('career')
+        ) {
+          buildingSeconds += catSec;
+        }
+        catSeconds.set(label, (catSeconds.get(label) || 0) + catSec);
+      }
     }
-    const label = s.category || 'Personal Development';
-    catSeconds.set(label, (catSeconds.get(label) || 0) + s.actualFocusedSeconds);
   }
 
   const totalFocusedMinutes = Math.round(totalSeconds / 60);
@@ -1045,20 +1126,21 @@ export function computeJourneyFocusSummary(sessions: FocusSessionRecord[]): Jour
     }
   });
 
+  const completedCount = canonical.totalCompletedSessions;
   const milestones: JourneyFocusMilestone[] = [
     {
       id: 'focus_first_block',
       title: 'First Completed Focus Block',
       detail: 'Finished a full uninterrupted focus session.',
-      achieved: completed.length >= 1,
-      progressLabel: `${Math.min(1, completed.length)}/1 sessions`
+      achieved: completedCount >= 1,
+      progressLabel: `${Math.min(1, completedCount)}/1 sessions`
     },
     {
       id: 'focus_10_sessions',
       title: '10 Deep Focus Sessions',
       detail: 'Returned to intentional deep work across ten completed sessions.',
-      achieved: completed.length >= 10,
-      progressLabel: `${Math.min(10, completed.length)}/10 sessions`
+      achieved: completedCount >= 10,
+      progressLabel: `${Math.min(10, completedCount)}/10 sessions`
     },
     {
       id: 'focus_10_hours',
@@ -1079,8 +1161,8 @@ export function computeJourneyFocusSummary(sessions: FocusSessionRecord[]): Jour
   return {
     totalFocusedHours,
     totalFocusedMinutes,
-    completedSessions: completed.length,
-    interruptedSessions: interrupted.length,
+    completedSessions: completedCount,
+    interruptedSessions: canonical.totalInterruptedSessions,
     studyHours,
     buildingHours,
     activeFocusDays: activeDays.size,

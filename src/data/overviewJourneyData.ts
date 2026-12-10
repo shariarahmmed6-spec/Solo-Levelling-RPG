@@ -318,7 +318,10 @@ export function countGenuineMilestones(state: AppState, journey: PersonalJourney
   const completedAmbitions = journey.identity.longTermAmbitions.filter((a) => a.status === 'completed').length;
   const completedMissionBosses = (state.missions || []).filter((m) => m.bossBattle?.completed).length;
   const weeklyBoss = state.bossBattle?.completed ? 1 : 0;
-  const focusMilestones = computeJourneyFocusSummary(state.focusCommand?.sessions || []).milestones.filter(
+  const focusMilestones = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  ).milestones.filter(
     (m) => m.achieved
   ).length;
 
@@ -346,7 +349,10 @@ export function computeJourneyHeroContent(
   const pace = detectReturnAndDayContext(state, todayStr);
   const completedInfo = countUniqueCompletedMissions(state);
   const activeDates = collectRealActiveDates(state);
-  const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+  const focusSummary = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  );
   const totalFocusMinutes = focusSummary.totalFocusedMinutes;
 
   const todayActive = getEligibleDailyQuests(state.quests || [], character.goals, todayStr);
@@ -1024,7 +1030,7 @@ export function computeJourneyEvidence(
   const completedInfo = countUniqueCompletedMissions(state);
   const activeDates = collectRealActiveDates(state);
   const focusSessions = state.focusCommand?.sessions || [];
-  const focusSummary = computeJourneyFocusSummary(focusSessions);
+  const focusSummary = computeJourneyFocusSummary(focusSessions, state.focusCommand?.aggregates);
   const completedMilestonesCount = countGenuineMilestones(state, journey);
 
   // Aggregate focus minutes by local YYYY-MM-DD (used for prior-window trend comparison too)

@@ -753,13 +753,27 @@ export function filterDailyPlanTasks(
 
 export function getTaskAccumulatedFocusMinutes(
   taskId: string,
-  sessions: FocusSessionRecord[] = []
+  sessions: FocusSessionRecord[] = [],
+  aggregates?: { activities?: Record<string, { completedSeconds: number; interruptedSeconds: number }> } | null
 ): number {
+  const seenIds = new Set<string>();
   let totalSeconds = 0;
   for (const session of sessions) {
-    if (session.phase === 'focus' && session.linkedTaskId === taskId) {
+    if (
+      session &&
+      session.phase === 'focus' &&
+      !session.undone &&
+      session.linkedTaskId === taskId &&
+      !seenIds.has(session.id)
+    ) {
+      seenIds.add(session.id);
       totalSeconds += Math.max(0, Number(session.actualFocusedSeconds) || 0);
     }
+  }
+  const aggBucket = aggregates?.activities?.[`task:${taskId}`];
+  if (aggBucket) {
+    const aggSeconds = (aggBucket.completedSeconds || 0) + (aggBucket.interruptedSeconds || 0);
+    totalSeconds = Math.max(totalSeconds, aggSeconds);
   }
   return Math.round(totalSeconds / 60);
 }
@@ -772,7 +786,8 @@ export function buildFocusTargetFromPersonalTask(task: PersonalTask): FocusTarge
     category: task.category || 'Personal',
     goalId: task.linkedGoalId,
     connectedGoalTitle: task.linkedGoalTitle,
-    estimatedMinutes: task.estimatedMinutes
+    estimatedMinutes: task.estimatedMinutes,
+    activityKey: `task:${task.id}`
   };
 }
 

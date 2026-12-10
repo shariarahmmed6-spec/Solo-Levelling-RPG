@@ -16,17 +16,25 @@ import {
 import {
   advanceFocusTimerTick,
   applyPresetToSettings,
+  buildCanonicalFocusAggregates,
+  computeActivityHistory,
   computeDailyFocusAnalytics,
+  computeFocusRangeAnalytics,
   computeJourneyFocusSummary,
+  computeLifetimeMilestoneStatus,
   computeRemainingSeconds,
   computeWeeklyFocusAnalytics,
   createDefaultFocusCommandData,
+  deriveSessionActivityKey,
   extendBreakPhase,
   filterFocusSessions,
+  filterSessionsForActivity,
   getLocalDateStringFromMs,
   normalizeFocusCommandData,
   pauseActiveTimer,
+  resolveFocusSelectionStatus,
   resumeActiveTimer,
+  selectCanonicalFocusOverview,
   shiftDateKey,
   skipBreakPhase,
   startNewFocusTimer,
@@ -34,8 +42,15 @@ import {
   stopFocusSessionEarly
 } from '../data/focusCommandData';
 import { buildAccomplishmentsTimeline } from '../data/journeyData';
+import { evaluateAchievementProgress } from '../data/achievementsData';
+import { ThemeProvider } from '../context/ThemeContext';
 import { normalizeHydratedAppState } from '../App';
 import FocusMode from '../components/FocusMode';
+import { FocusTimerPanel } from '../components/focus/FocusTimerPanel';
+import { FocusTaskWorkspace } from '../components/focus/FocusTaskWorkspace';
+import { FocusActivityHistoryPanel } from '../components/focus/FocusActivityHistoryPanel';
+import { FocusAnalyticsPanel } from '../components/focus/FocusAnalyticsPanel';
+import AnalyticsView from '../components/AnalyticsView';
 import { MyJourneyView } from '../components/journey/MyJourneyView';
 
 function assert(condition: unknown, message: string): void {
@@ -516,6 +531,561 @@ export function runFocusCommandTests(): { passed: number; results: string[] } {
     assert(journeyHtml.includes('Verified Deep Work'), 'MyJourneyView SSR renders Focused Effort Archive');
     assert(journeyHtml.includes('Hours Studying') && journeyHtml.includes('Hours Building'), 'MyJourneyView SSR renders study & building breakdown');
     results.push('14 & 15. My Journey integration & FocusMode/MyJourneyView SSR + mobile safe-area verified');
+  }
+
+  // =========================================================================
+  // 16. PART 1: Selected Task Bug Regression (break snapshots, completed tasks, mid-session logging, deleted/paused/archived states)
+  // =========================================================================
+  {
+    const todayKey = getLocalDateStringFromMs(Date.now());
+    const baseState = createBaseState(todayKey);
+    const completedPersonalTask = {
+      id: 'pt_done_study',
+      title: 'Organic Chemistry Mechanisms',
+      category: 'Academic',
+      priority: 'high' as const,
+      estimatedMinutes: 30,
+      scheduledDate: todayKey,
+      completed: true,
+      order: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    const completedFocusTask = {
+      id: 'ft_done_drill',
+      title: 'Completed Past Paper Drill',
+      category: 'Academic' as const,
+      priority: 'medium' as const,
+      estimatedMinutes: 25,
+      completed: true,
+      totalFocusedMinutes: 25,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    const openFocusTask = {
+      id: 'ft_open_study',
+      title: 'Linear Algebra Problem Set',
+      category: 'Academic' as const,
+      priority: 'high' as const,
+      estimatedMinutes: 45,
+      completed: false,
+      totalFocusedMinutes: 0,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    const tStart = new Date(2026, 4, 15, 9, 0, 0).getTime();
+    let focus = createDefaultFocusCommandData();
+    focus.settings = { ...focus.settings, autoStartBreak: false };
+    focus.tasks = [completedFocusTask, openFocusTask];
+    focus.selectedTarget = {
+      source: 'task',
+      taskId: completedFocusTask.id,
+      title: completedFocusTask.title,
+      category: completedFocusTask.category,
+      activityKey: `task:${completedFocusTask.id}`
+    };
+
+    // Start focus on Task A, complete into awaiting_break (activeTimer holds stale targetSnapshot of Task A)
+    focus = startNewFocusTimer(focus, tStart, true);
+    const doneOutcome = advanceFocusTimerTick(focus, tStart + 25 * 60 * 1000, 'user_p1');
+    focus = doneOutcome.nextData;
+    assert(focus.activeTimer?.status === 'awaiting_break', 'Timer enters awaiting_break with prior targetSnapshot');
+
+    // Now select Task B (openFocusTask) while in awaiting_break / break
+    focus = {
+      ...focus,
+      selectedTarget: {
+        source: 'task',
+        taskId: openFocusTask.id,
+        title: openFocusTask.title,
+        category: openFocusTask.category,
+        activityKey: `task:${openFocusTask.id}`
+      }
+    };
+    const resolutionB = resolveFocusSelectionStatus(focus.selectedTarget, {
+      tasks: focus.tasks,
+      personalTasks: [completedPersonalTask],
+      quests: baseState.quests,
+      goals: baseState.character!.goals || []
+    });
+    const timerAfterSelectHtml = renderToStaticMarkup(
+      React.createElement(FocusTimerPanel, {
+        settings: focus.settings,
+        activeTimer: focus.activeTimer,
+        selectedTarget: focus.selectedTarget,
+        remainingSeconds: computeRemainingSeconds(focus.activeTimer, focus.settings, tStart + 25 * 60 * 1000),
+        onSelectPreset: () => {},
+        onStartFocus: () => {},
+        onPause: () => {},
+        onResume: () => {},
+        onEndSession: () => {},
+        onStartBreak: () => {},
+        onSkipBreak: () => {},
+        onExtendBreak: () => {},
+        onStartNextFocus: () => {},
+        onDismissNotification: () => {},
+        onOpenSettings: () => {},
+        selectionResolution: resolutionB
+      })
+    );
+    const titleStart = timerAfterSelectHtml.indexOf('id="focus-active-target-title"');
+    const titleSlice = timerAfterSelectHtml.slice(titleStart, titleStart + 250);
+    assert(
+      titleSlice.includes('Linear Algebra Problem Set') &&
+        !titleSlice.includes('Completed Past Paper Drill'),
+      'Current Task header immediately shows newly selected task B instead of stale break targetSnapshot A'
+    );
+
+    // Selecting completed personal task keeps completed=true and shows Completed label in header & list
+    const workspaceHtml = renderToStaticMarkup(
+      React.createElement(FocusTaskWorkspace, {
+        tasks: focus.tasks,
+        personalTasks: [completedPersonalTask],
+        focusSessions: focus.sessions,
+        focusAggregates: focus.aggregates,
+        todayStr: todayKey,
+        selectedTarget: {
+          source: 'task',
+          taskId: completedPersonalTask.id,
+          title: completedPersonalTask.title,
+          category: completedPersonalTask.category,
+          activityKey: `task:${completedPersonalTask.id}`
+        },
+        todayQuests: baseState.quests,
+        userGoals: baseState.character!.goals || [],
+        ambitions: [],
+        missions: baseState.missions || [],
+        timerLocked: true,
+        onSelectTarget: () => {},
+        onCreateTask: () => {},
+        onUpdateTask: () => {},
+        onDeleteTask: () => {},
+        onToggleTaskComplete: () => {}
+      })
+    );
+    assert(workspaceHtml.includes('Organic Chemistry Mechanisms'), 'Completed PersonalTask remains visible in FocusTaskWorkspace');
+    assert(workspaceHtml.includes('>Completed<'), 'Completed task displays subtle Completed label');
+    assert(!workspaceHtml.includes('disabled=""'), 'Select buttons remain enabled during active timer to allow confirmation dialog');
+
+    const completedResolution = resolveFocusSelectionStatus(
+      {
+        source: 'task',
+        taskId: completedPersonalTask.id,
+        title: completedPersonalTask.title,
+        category: completedPersonalTask.category
+      },
+      {
+        tasks: focus.tasks,
+        personalTasks: [completedPersonalTask],
+        quests: baseState.quests,
+        goals: baseState.character!.goals || []
+      }
+    );
+    assert(completedResolution.isCompleted === true, 'Completed task resolves with isCompleted: true');
+    assert(completedPersonalTask.completed === true, 'Selecting completed task never mutates completion state');
+
+    // Mid-session switch still logs against the STARTED task (activeTimer.targetSnapshot)
+    let runningFocus = startNewFocusTimer(
+      {
+        ...createDefaultFocusCommandData(),
+        tasks: [completedFocusTask, openFocusTask],
+        selectedTarget: {
+          source: 'task',
+          taskId: openFocusTask.id,
+          title: openFocusTask.title,
+          category: openFocusTask.category,
+          activityKey: `task:${openFocusTask.id}`
+        }
+      },
+      tStart,
+      true
+    );
+    // Simulate confirmed switch to completedPersonalTask while timer is running
+    runningFocus = {
+      ...runningFocus,
+      selectedTarget: {
+        source: 'task',
+        taskId: completedPersonalTask.id,
+        title: completedPersonalTask.title,
+        category: completedPersonalTask.category,
+        activityKey: `task:${completedPersonalTask.id}`
+      }
+    };
+    const loggedOutcome = advanceFocusTimerTick(runningFocus, tStart + 25 * 60 * 1000, 'user_p1');
+    assert(
+      loggedOutcome.completedFocusSession?.linkedTaskId === openFocusTask.id &&
+        loggedOutcome.completedFocusSession?.taskTitle === openFocusTask.title,
+      'Completed mid-session timer logs strictly to task selected when timer STARTED'
+    );
+
+    // Deleted / paused / archived target states render clear unavailable state
+    const deletedRes = resolveFocusSelectionStatus(
+      { source: 'task', taskId: 'missing_task_1', title: 'Deleted Draft Task', category: 'Academic' },
+      { tasks: focus.tasks, personalTasks: [completedPersonalTask], quests: [], goals: [] }
+    );
+    assert(deletedRes.isUnavailable && deletedRes.unavailableReason === 'deleted', 'Deleted task resolves to deleted unavailable state');
+    const pausedRes = resolveFocusSelectionStatus(
+      { source: 'goal', goalId: 'g_paused', title: 'Paused Fitness Goal', category: 'Health' },
+      {
+        tasks: [],
+        quests: [],
+        goals: [
+          {
+            id: 'g_paused',
+            text: 'Paused Fitness Goal',
+            category: 'Fitness',
+            missionName: 'Fitness',
+            status: 'paused',
+            priority: 1,
+            isPrimary: false
+          }
+        ]
+      }
+    );
+    assert(pausedRes.isUnavailable && pausedRes.unavailableReason === 'paused', 'Paused goal resolves to paused unavailable state');
+    results.push('16. Part 1 Single-source selection, completed task selection, mid-session attribution, and deleted/paused states verified');
+  }
+
+  // =========================================================================
+  // 17. PART 2: Per-Activity History, Backfill, (removed) Label & Range Filters
+  // =========================================================================
+  {
+    const today = '2026-06-20';
+    const d10 = shiftDateKey(today, -10);
+    const d45 = shiftDateKey(today, -45);
+    const d400 = shiftDateKey(today, -400);
+
+    // Legacy sessions without activityKey
+    const legacySessions: FocusSessionRecord[] = [
+      {
+        id: 'act_1',
+        date: today,
+        taskTitle: 'Physics Revision',
+        category: 'Academic',
+        sessionType: 'pomodoro',
+        phase: 'focus',
+        plannedMinutes: 25,
+        actualFocusedSeconds: 1500,
+        actualFocusedMinutes: 25,
+        startedAt: `${today}T09:00:00.000Z`,
+        endedAt: `${today}T09:25:00.000Z`,
+        status: 'completed',
+        linkedTaskId: 'task_phys',
+        linkedGoalId: 'goal_hsc',
+        linkedGoalTitle: 'Score GPA-5',
+        xpAwarded: 28,
+        coinsAwarded: 12
+      },
+      {
+        id: 'act_2',
+        date: d10,
+        taskTitle: 'Physics Revision',
+        category: 'Academic',
+        sessionType: 'deep',
+        phase: 'focus',
+        plannedMinutes: 50,
+        actualFocusedSeconds: 1200,
+        actualFocusedMinutes: 20,
+        startedAt: `${d10}T10:00:00.000Z`,
+        endedAt: `${d10}T10:20:00.000Z`,
+        status: 'interrupted',
+        linkedTaskId: 'task_phys',
+        linkedGoalId: 'goal_hsc',
+        linkedGoalTitle: 'Score GPA-5',
+        xpAwarded: 0,
+        coinsAwarded: 0
+      },
+      {
+        id: 'act_3',
+        date: d45,
+        taskTitle: 'Deleted Study Plan',
+        category: 'Academic',
+        sessionType: 'pomodoro',
+        phase: 'focus',
+        plannedMinutes: 25,
+        actualFocusedSeconds: 1800,
+        actualFocusedMinutes: 30,
+        startedAt: `${d45}T12:00:00.000Z`,
+        endedAt: `${d45}T12:30:00.000Z`,
+        status: 'completed',
+        linkedTaskId: 'task_deleted_999',
+        xpAwarded: 30,
+        coinsAwarded: 14
+      },
+      {
+        id: 'act_4',
+        date: d400,
+        taskTitle: 'Early Deep Work',
+        category: 'Programming',
+        sessionType: 'extended',
+        phase: 'focus',
+        plannedMinutes: 90,
+        actualFocusedSeconds: 5400,
+        actualFocusedMinutes: 90,
+        startedAt: `${d400}T14:00:00.000Z`,
+        endedAt: `${d400}T15:30:00.000Z`,
+        status: 'completed',
+        xpAwarded: 78,
+        coinsAwarded: 41
+      }
+    ];
+
+    assert(deriveSessionActivityKey(legacySessions[0]) === 'task:task_phys', 'Backfill derives task activityKey cleanly');
+    const entities = {
+      tasks: [
+        {
+          id: 'task_phys',
+          title: 'Physics Revision',
+          category: 'Academic' as const,
+          priority: 'high' as const,
+          estimatedMinutes: 25,
+          completed: true,
+          totalFocusedMinutes: 45,
+          linkedGoalId: 'goal_hsc',
+          linkedGoalTitle: 'Score GPA-5',
+          createdAt: '',
+          updatedAt: ''
+        }
+      ],
+      goals: [
+        {
+          id: 'goal_hsc',
+          text: 'Score GPA-5',
+          category: 'Education' as const,
+          missionName: 'Education',
+          status: 'active' as const,
+          priority: 1,
+          isPrimary: true
+        }
+      ]
+    };
+
+    const lifetimeByTask = computeActivityHistory(legacySessions, entities, {
+      groupBy: 'task',
+      range: 'lifetime',
+      todayKey: today
+    });
+    assert(lifetimeByTask.length === 3, 'Lifetime task history finds 3 distinct activities');
+    const deletedAct = lifetimeByTask.find((a) => a.taskId === 'task_deleted_999')!;
+    assert(deletedAct.isRemoved === true && deletedAct.totalMinutes === 30, 'Deleted task preserved with isRemoved flag and full minutes');
+    const physAct = lifetimeByTask.find((a) => a.taskId === 'task_phys')!;
+    assert(
+      physAct.completedSessions === 1 &&
+        physAct.interruptedSessions === 1 &&
+        physAct.totalMinutes === 45 &&
+        physAct.longestSessionMinutes === 25 &&
+        physAct.firstSessionDate === d10 &&
+        physAct.lastSessionDate === today,
+      'Per-activity summary tracks completed, interrupted, avg, longest, first & last dates accurately'
+    );
+
+    const last7d = computeActivityHistory(legacySessions, entities, {
+      groupBy: 'task',
+      range: '7d',
+      todayKey: today
+    });
+    assert(last7d.length === 1 && last7d[0].totalMinutes === 25, '7d range excludes 10d, 45d, and 400d sessions');
+
+    const byGoalCat = computeActivityHistory(legacySessions, entities, {
+      groupBy: 'goal_category',
+      range: 'lifetime',
+      todayKey: today
+    });
+    assert(
+      byGoalCat.some((g) => g.title === 'Score GPA-5' && g.totalMinutes === 45),
+      'Goals & Categories grouping rolls linked goal sessions together'
+    );
+
+    const filteredPhys = filterSessionsForActivity(legacySessions, 'task:task_phys', 'task', 'lifetime', today);
+    assert(filteredPhys.length === 2, 'Activity detail session filter returns matching sessions');
+
+    const actPanelHtml = renderToStaticMarkup(
+      React.createElement(FocusActivityHistoryPanel, {
+        focusData: {
+          ...createDefaultFocusCommandData(),
+          tasks: entities.tasks,
+          sessions: legacySessions
+        },
+        goals: entities.goals,
+        ambitions: [],
+        missions: [],
+        quests: [],
+        todayKey: today
+      })
+    );
+    assert(
+      actPanelHtml.includes('Activity History') &&
+        actPanelHtml.includes('(removed)') &&
+        actPanelHtml.includes('Completed'),
+      'FocusActivityHistoryPanel SSR renders Activity History, (removed), and Completed indicators'
+    );
+    results.push('17. Part 2 Per-Activity History, backfill, (removed) tasks, Goal grouping & 7d/30d/12m/Lifetime filters verified');
+  }
+
+  // =========================================================================
+  // 18. PART 3 & RECONCILIATION: Lifetime Progress, Milestones, >1yr Bars, Empty State & Canonical Sum Equality
+  // =========================================================================
+  {
+    const m0 = computeLifetimeMilestoneStatus(0);
+    assert(m0.currentMilestoneHours === 0 && m0.nextMilestoneHours === 10, '0h starts toward 10h milestone');
+    const m1200 = computeLifetimeMilestoneStatus(1200 * 3600);
+    assert(m1200.currentMilestoneHours === 1000 && m1200.nextMilestoneHours === 1500, 'After 1000h, milestone steps by +500h cleanly');
+
+    // Empty state produces zero NaN or undefined
+    const emptyAnalytics = computeFocusRangeAnalytics([], createDefaultFocusCommandData().settings, 'lifetime', '2026-06-20');
+    assert(
+      emptyAnalytics.totalSeconds === 0 &&
+        emptyAnalytics.averagePerActiveDayMinutes === 0 &&
+        !Number.isNaN(emptyAnalytics.totalHours) &&
+        emptyAnalytics.buckets.length === 0,
+      'Empty lifetime analytics produces clean zero state with no NaN'
+    );
+
+    // >1yr timeline switches from weekly bars (year 1) to monthly bars (after year 1)
+    const today = '2026-06-20';
+    const longAgo = '2025-01-10';
+    const d1 = '2026-06-19';
+    const multiYearSessions: FocusSessionRecord[] = [
+      {
+        id: 'lt_1',
+        date: longAgo,
+        taskTitle: 'Year 1 Foundation',
+        category: 'Academic',
+        sessionType: 'deep',
+        phase: 'focus',
+        plannedMinutes: 60,
+        actualFocusedSeconds: 3600,
+        actualFocusedMinutes: 60,
+        startedAt: `${longAgo}T08:00:00.000Z`,
+        endedAt: `${longAgo}T09:00:00.000Z`,
+        status: 'completed',
+        xpAwarded: 55,
+        coinsAwarded: 26
+      },
+      {
+        id: 'lt_2',
+        date: d1,
+        taskTitle: 'System Architecture',
+        category: 'Programming',
+        sessionType: 'extended',
+        phase: 'focus',
+        plannedMinutes: 90,
+        actualFocusedSeconds: 5400,
+        actualFocusedMinutes: 90,
+        startedAt: `${d1}T10:00:00.000Z`,
+        endedAt: `${d1}T11:30:00.000Z`,
+        status: 'completed',
+        xpAwarded: 78,
+        coinsAwarded: 41
+      },
+      {
+        id: 'lt_3',
+        date: today,
+        taskTitle: 'System Architecture',
+        category: 'Programming',
+        sessionType: 'pomodoro',
+        phase: 'focus',
+        plannedMinutes: 25,
+        actualFocusedSeconds: 900,
+        actualFocusedMinutes: 15,
+        startedAt: `${today}T11:00:00.000Z`,
+        endedAt: `${today}T11:15:00.000Z`,
+        status: 'interrupted',
+        xpAwarded: 0,
+        coinsAwarded: 0
+      }
+    ];
+
+    const lifetimeStats = computeFocusRangeAnalytics(
+      multiYearSessions,
+      createDefaultFocusCommandData().settings,
+      'lifetime',
+      today
+    );
+    assert(
+      lifetimeStats.buckets.some((b) => b.id.startsWith('w_')) &&
+        lifetimeStats.buckets.some((b) => b.id.startsWith('m_')),
+      'Lifetime timeline uses weekly buckets in Year 1 and monthly buckets after Year 1'
+    );
+    assert(
+      lifetimeStats.completedSessions === 2 &&
+        lifetimeStats.interruptedSessions === 1 &&
+        lifetimeStats.totalSeconds === 9900 &&
+        lifetimeStats.totalMinutes === 165 &&
+        lifetimeStats.bestDay?.date === d1 &&
+        lifetimeStats.longestStreakDays === 1,
+      'Lifetime metrics accurately compute bestDay, completed vs interrupted counts, and totals'
+    );
+
+    // Reconciliation across canonical selectors, aggregates-beyond-local-window, AnalyticsView, Journey & Achievements
+    const state = createBaseState(today);
+    const canonicalAgg = buildCanonicalFocusAggregates(multiYearSessions);
+    state.focusCommand = {
+      ...createDefaultFocusCommandData(),
+      sessions: multiYearSessions.slice(1), // Simulate local window missing oldest session lt_1, carried by aggregates!
+      aggregates: canonicalAgg
+    };
+
+    const dailyToday = computeDailyFocusAnalytics(state.focusCommand.sessions, state.focusCommand.settings, today, state.focusCommand.aggregates);
+    const lifetimeReconciled = computeFocusRangeAnalytics(state.focusCommand.sessions, state.focusCommand.settings, 'lifetime', today, state.focusCommand.aggregates);
+    const activitySumSeconds = computeActivityHistory(
+      state.focusCommand.sessions,
+      {},
+      { groupBy: 'task', range: 'lifetime', todayKey: today, aggregates: state.focusCommand.aggregates }
+    ).reduce((acc, a) => acc + a.totalSeconds, 0);
+    const journeyReconciled = computeJourneyFocusSummary(state.focusCommand.sessions, state.focusCommand.aggregates);
+    const overviewReconciled = selectCanonicalFocusOverview(state.focusCommand, today);
+    const achSessions = evaluateAchievementProgress(state, state.achievements.find((a) => a.id === 'focus_sessions_10')!);
+
+    assert(dailyToday.totalFocusedMinutes === 15, 'Daily total matches today interrupted session (15m)');
+    assert(
+      lifetimeReconciled.totalSeconds === 9900 &&
+        activitySumSeconds === 9900 &&
+        overviewReconciled.totalSeconds === 9900,
+      'Lifetime Range, Activity History sum, and Analytics Overview reconcile identically at 9900s'
+    );
+    assert(
+      journeyReconciled.totalFocusedMinutes === 165 &&
+        journeyReconciled.completedSessions === 2 &&
+        achSessions === 2,
+      'Journey summary & Achievements reconcile identically with canonical aggregates even when oldest session is beyond local slice'
+    );
+
+    const analyticsPanelHtml = renderToStaticMarkup(
+      React.createElement(FocusAnalyticsPanel, {
+        daily: dailyToday,
+        weekly: computeWeeklyFocusAnalytics(state.focusCommand.sessions, state.focusCommand.settings, today, state.focusCommand.aggregates),
+        onOpenSettings: () => {},
+        focusData: state.focusCommand
+      })
+    );
+    assert(
+      analyticsPanelHtml.includes('Week') &&
+        analyticsPanelHtml.includes('Month') &&
+        analyticsPanelHtml.includes('Year') &&
+        analyticsPanelHtml.includes('Lifetime'),
+      'FocusAnalyticsPanel SSR renders Week | Month | Year | Lifetime toggles'
+    );
+
+    const analyticsViewHtml = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        { initialTheme: 'dark-cyber', children: null },
+        React.createElement(AnalyticsView, {
+          character: state.character!,
+          xpHistory: state.xpHistory,
+          focusCommand: state.focusCommand
+        })
+      )
+    );
+    assert(
+      analyticsViewHtml.includes('Focus Execution Totals') &&
+        analyticsViewHtml.includes('2h 45m'),
+      'AnalyticsView SSR renders canonical Focus Execution Totals reconciled at 2h 45m (9900s)'
+    );
+
+    results.push('18. Part 3 Lifetime timeline, milestones, empty-state safety, AnalyticsView, and canonical 100% reconciliation verified');
   }
 
   return { passed: results.length, results };

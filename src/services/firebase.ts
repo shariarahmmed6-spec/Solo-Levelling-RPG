@@ -20,14 +20,20 @@ import {
   addDoc,
   query,
   where,
+  orderBy,
+  limit,
+  startAfter,
   getDocFromServer,
   runTransaction,
-  writeBatch
+  writeBatch,
+  QueryDocumentSnapshot,
+  DocumentData
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   AppState,
   CrateMilestoneClaim,
+  FocusRunningAggregates,
   FocusSessionRecord,
   InventoryItem,
   PersonalTask,
@@ -35,6 +41,11 @@ import {
   ThemeMode,
   UserGoal
 } from '../types';
+import {
+  applySessionToRunningAggregates,
+  deriveSessionActivityKey,
+  sanitizeFocusRunningAggregates
+} from '../data/focusAnalyticsData';
 import {
   GoalReconciliationSummary,
   normalizeUserGoals,
@@ -57,6 +68,11 @@ import {
   resolveAuthorizedFrames
 } from '../data/profileFramesData';
 import { appendCoinTransaction } from '../data/progressionData';
+import {
+  getSystemFragmentStats,
+  isFragmentDiscovered,
+  normalizeSystemFragments
+} from '../data/systemFragmentsData';
 import {
   claimEarnedCrateInState,
   getLocalDateKey
@@ -597,9 +613,7 @@ export async function unlockOriginThemeWithTransaction(
         return { success: false, coins: 0, unlockedThemes: [], error: 'Character missing.' };
       }
 
-      const discoveredCount = Array.isArray(serverGameState.systemFragments)
-        ? serverGameState.systemFragments.filter((f) => f.discoveryDate !== null).length
-        : 0;
+      const discoveredCount = getSystemFragmentStats(serverGameState.systemFragments).foundCount;
 
       const serverCoins = Number(serverChar.coins ?? 0);
       const rawUnlocked = Array.isArray(serverChar.unlockedThemes)
@@ -682,9 +696,7 @@ export async function saveThemeSelectionToCloud(
       const serverUnlocked = Array.isArray(serverChar.unlockedThemes)
         ? serverChar.unlockedThemes
         : [...STANDARD_FREE_THEMES];
-      const discoveredCount = Array.isArray(serverGameState.systemFragments)
-        ? serverGameState.systemFragments.filter((f) => f.discoveryDate !== null).length
-        : 0;
+      const discoveredCount = getSystemFragmentStats(serverGameState.systemFragments).foundCount;
 
       if (!isThemeUnlocked(themeId, serverUnlocked, discoveredCount)) {
         return { success: false, error: 'This preset is locked.' };
@@ -1083,11 +1095,9 @@ export async function claimFounderAllocationWithTransaction(
       const timestamp = new Date().toISOString();
       const today = timestamp.slice(0, 10);
 
-      const nextFragments = Array.isArray(serverGameState.systemFragments)
-        ? serverGameState.systemFragments.map((f) =>
-            f.number === 1 && !f.discoveryDate ? { ...f, discoveryDate: today } : f
-          )
-        : serverGameState.systemFragments;
+      const nextFragments = normalizeSystemFragments(serverGameState.systemFragments).map((f) =>
+        f.number === 1 && !isFragmentDiscovered(f) ? { ...f, discoveryDate: today } : f
+      );
 
       if (!allocSnap.exists()) {
         transaction.set(allocRef, {
@@ -1278,7 +1288,8 @@ export async function openSupplyCrateWithTransaction(
 
 /**
  * Persists a validated, immutable Focus Command Center session record under
- * `/users/{uid}/focus_sessions/{sessionId}` (idempotent via deterministic sessionId).
+ * `/users/{uid}/focus_sessions/{sessionId}` AND atomically updates running daily and
+ * per-activity aggregates under `/users/{uid}/focus_aggregates/summary` (idempotent).
  */
 export async function recordFocusSessionToCloud(
   user: User,
@@ -1288,15 +1299,13 @@ export async function recordFocusSessionToCloud(
   const path = `users/${user.uid}/focus_sessions/${session.id}`;
   try {
     const sessionRef = doc(db, 'users', user.uid, 'focus_sessions', session.id);
-    const existing = await getDoc(sessionRef);
-    if (existing.exists()) {
-      return true; // Idempotent: already recorded
-    }
+    const aggRef = doc(db, 'users', user.uid, 'focus_aggregates', 'summary');
 
     const plannedMinutes = Math.max(1, Math.min(240, Math.round(session.plannedMinutes)));
     const maxSec = plannedMinutes * 60 + 5;
     const actualFocusedSeconds = Math.max(0, Math.min(maxSec, Math.round(session.actualFocusedSeconds)));
     const actualFocusedMinutes = Math.round((actualFocusedSeconds / 60) * 10) / 10;
+    const activityKey = deriveSessionActivityKey(session).slice(0, 160);
 
     const payload: Record<string, unknown> = {
       id: session.id.slice(0, 128),
@@ -1312,6 +1321,7 @@ export async function recordFocusSessionToCloud(
       startedAt: session.startedAt.slice(0, 40),
       endedAt: session.endedAt.slice(0, 40),
       status: session.status,
+      activityKey,
       xpAwarded: Math.max(0, Math.min(150, Math.round(session.xpAwarded || 0))),
       coinsAwarded: Math.max(0, Math.min(45, Math.round(session.coinsAwarded || 0)))
     };
@@ -1322,11 +1332,205 @@ export async function recordFocusSessionToCloud(
     if (session.linkedQuestId) payload.linkedQuestId = session.linkedQuestId.slice(0, 128);
     if (session.linkedTaskId) payload.linkedTaskId = session.linkedTaskId.slice(0, 128);
 
-    await setDoc(sessionRef, payload);
+    const normalizedForAgg: FocusSessionRecord = {
+      ...session,
+      userId: user.uid,
+      plannedMinutes,
+      actualFocusedSeconds,
+      actualFocusedMinutes,
+      activityKey
+    };
+
+    await runTransaction(db, async (tx) => {
+      const [sessionSnap, aggSnap] = await Promise.all([tx.get(sessionRef), tx.get(aggRef)]);
+      if (!sessionSnap.exists()) {
+        tx.set(sessionRef, payload);
+      }
+
+      const existingAgg = aggSnap.exists()
+        ? sanitizeFocusRunningAggregates(aggSnap.data() as Partial<FocusRunningAggregates>, user.uid)
+        : undefined;
+
+      const updatedAgg = applySessionToRunningAggregates(existingAgg, normalizedForAgg, user.uid);
+      const cleanAggPayload = JSON.parse(
+        JSON.stringify({
+          id: 'summary',
+          userId: user.uid,
+          version: updatedAgg.version,
+          updatedAt: updatedAgg.updatedAt,
+          totalCompletedSeconds: updatedAgg.totalCompletedSeconds,
+          totalInterruptedSeconds: updatedAgg.totalInterruptedSeconds,
+          totalCompletedSessions: updatedAgg.totalCompletedSessions,
+          totalInterruptedSessions: updatedAgg.totalInterruptedSessions,
+          daily: updatedAgg.daily,
+          activities: updatedAgg.activities,
+          accountedSessionIds: updatedAgg.accountedSessionIds
+        })
+      );
+      tx.set(aggRef, cleanAggPayload);
+    });
+
     return true;
   } catch (error) {
     console.warn('[Firebase] Non-fatal focus session ledger write error:', path, error);
     return false;
+  }
+}
+
+/**
+ * Reads the single compact Focus Command running aggregate document without scanning session docs.
+ */
+export async function fetchFocusAggregatesFromCloud(
+  user: User
+): Promise<FocusRunningAggregates | null> {
+  if (!user?.uid) return null;
+  const path = `users/${user.uid}/focus_aggregates/summary`;
+  try {
+    const aggRef = doc(db, 'users', user.uid, 'focus_aggregates', 'summary');
+    const snap = await getDoc(aggRef);
+    if (!snap.exists()) return null;
+    return sanitizeFocusRunningAggregates(snap.data() as Partial<FocusRunningAggregates>, user.uid);
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+    console.warn('[Firebase] Non-fatal focus aggregates read warning:', error);
+    return null;
+  }
+}
+
+/**
+ * Persists normalized running aggregates (used for idempotent backfill/sync on sign-in).
+ */
+export async function syncFocusAggregatesToCloud(
+  user: User,
+  aggregates: FocusRunningAggregates
+): Promise<boolean> {
+  if (!user?.uid) return false;
+  const path = `users/${user.uid}/focus_aggregates/summary`;
+  try {
+    const aggRef = doc(db, 'users', user.uid, 'focus_aggregates', 'summary');
+    const sanitized = sanitizeFocusRunningAggregates(aggregates, user.uid);
+    const payload = JSON.parse(
+      JSON.stringify({
+        id: 'summary',
+        userId: user.uid,
+        version: sanitized.version,
+        updatedAt: sanitized.updatedAt,
+        totalCompletedSeconds: sanitized.totalCompletedSeconds,
+        totalInterruptedSeconds: sanitized.totalInterruptedSeconds,
+        totalCompletedSessions: sanitized.totalCompletedSessions,
+        totalInterruptedSessions: sanitized.totalInterruptedSessions,
+        daily: sanitized.daily,
+        activities: sanitized.activities,
+        accountedSessionIds: sanitized.accountedSessionIds
+      })
+    );
+    await setDoc(aggRef, payload);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+    console.warn('[Firebase] Non-fatal focus aggregates write warning:', error);
+    return false;
+  }
+}
+
+export interface PagedFocusSessionsResult {
+  sessions: FocusSessionRecord[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+/**
+ * Pages the immutable `/users/{uid}/focus_sessions` log using Firestore cursor pagination
+ * (`orderBy('startedAt', 'desc')` + `startAfter` + `limit`), never reading every session at once.
+ */
+export async function fetchFocusSessionsPageFromCloud(
+  user: User,
+  options?: {
+    pageSize?: number;
+    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+    activityKey?: string;
+    groupBy?: 'task' | 'goal_category';
+  }
+): Promise<PagedFocusSessionsResult> {
+  if (!user?.uid) {
+    return { sessions: [], nextCursor: null, hasMore: false };
+  }
+  const pageSize = Math.max(1, Math.min(50, options?.pageSize ?? 15));
+  const path = `users/${user.uid}/focus_sessions`;
+
+  try {
+    const sessionsCol = collection(db, 'users', user.uid, 'focus_sessions');
+    const collected: FocusSessionRecord[] = [];
+    let currentCursor = options?.cursor || null;
+    let hasMore = true;
+    let rounds = 0;
+
+    // Fetch up to 4 batches when filtering for a specific activity so UI gets a full page cleanly
+    const maxRounds = options?.activityKey ? 4 : 1;
+
+    while (hasMore && collected.length < pageSize && rounds < maxRounds) {
+      rounds += 1;
+      const fetchLimit = options?.activityKey ? Math.min(40, pageSize * 2) : pageSize + 1;
+      const constraints = currentCursor
+        ? [orderBy('startedAt', 'desc'), startAfter(currentCursor), limit(fetchLimit)]
+        : [orderBy('startedAt', 'desc'), limit(fetchLimit)];
+
+      const snap = await getDocs(query(sessionsCol, ...constraints));
+      if (snap.empty) {
+        hasMore = false;
+        break;
+      }
+
+      const docs = snap.docs;
+      const reachedEnd = docs.length < fetchLimit;
+      const pageDocs = !options?.activityKey && docs.length > pageSize ? docs.slice(0, pageSize) : docs;
+
+      for (const d of pageDocs) {
+        const raw = d.data() as FocusSessionRecord;
+        const normalized: FocusSessionRecord = {
+          ...raw,
+          activityKey: deriveSessionActivityKey(raw)
+        };
+        if (options?.activityKey) {
+          if (options.groupBy === 'goal_category') {
+            const gTitle = normalized.linkedGoalTitle?.trim();
+            const gId = normalized.linkedGoalId?.trim();
+            const gKey = gId
+              ? `goal:${gId}`
+              : gTitle
+                ? `goal_title:${gTitle.toLowerCase()}`
+                : `cat:${(normalized.category || 'Personal Development').trim().toLowerCase()}`;
+            if (gKey === options.activityKey) {
+              collected.push(normalized);
+            }
+          } else if (normalized.activityKey === options.activityKey) {
+            collected.push(normalized);
+          }
+        } else {
+          collected.push(normalized);
+        }
+      }
+
+      currentCursor = pageDocs[pageDocs.length - 1] || currentCursor;
+      hasMore = !reachedEnd && (options?.activityKey ? true : docs.length > pageSize);
+      if (reachedEnd) break;
+    }
+
+    return {
+      sessions: collected,
+      nextCursor: currentCursor,
+      hasMore
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+    console.warn('[Firebase] Paged focus sessions query warning:', error);
+    return { sessions: [], nextCursor: null, hasMore: false };
   }
 }
 

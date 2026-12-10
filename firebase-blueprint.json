@@ -81,9 +81,12 @@
         "name": { "type": "string" },
         "code": { "type": "string" },
         "codeLower": { "type": "string" },
+        "motto": { "type": "string" },
         "description": { "type": "string" },
         "emblem": { "type": "string" },
         "color": { "type": "string" },
+        "emblemConfig": { "type": "object" },
+        "bannerStyle": { "type": "string" },
         "visibility": { "type": "string", "enum": ["public", "private"] },
         "joinPolicy": { "type": "string", "enum": ["open", "request"] },
         "ownerId": { "type": "string" },
@@ -93,7 +96,13 @@
         "level": { "type": "number" },
         "xp": { "type": "number" },
         "createdAt": { "type": "string" },
-        "activeMissionId": { "type": "string" }
+        "activeMissionId": { "type": "string" },
+        "activeMissionTitle": { "type": "string" },
+        "activeMissionProgress": { "type": "number" },
+        "activeMissionTarget": { "type": "number" },
+        "activeMissionUnit": { "type": "string" },
+        "activeMissionEndDate": { "type": "string" },
+        "lastActivityAt": { "type": "string" }
       },
       "required": ["id", "name", "code", "ownerId", "visibility", "joinPolicy", "memberCount", "maxMembers"]
     },
@@ -111,7 +120,11 @@
         "avatar": { "type": "string" },
         "equippedFrame": { "type": "string" },
         "joinedAt": { "type": "string" },
-        "totalContributions": { "type": "number" }
+        "lastActiveAt": { "type": "string" },
+        "totalContributions": { "type": "number" },
+        "weeklyContributions": { "type": "number" },
+        "weeklyWeekId": { "type": "string" },
+        "inviteCode": { "type": "string" }
       },
       "required": ["userId", "guildId", "role", "joinedAt"]
     },
@@ -234,16 +247,33 @@
       },
       "required": ["targetUserId", "blockedAt"]
     },
+    "GuildActivityEvent": {
+      "title": "GuildActivityEvent",
+      "description": "Member-visible guild milestone event feed (never exposes private user data)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "guildId": { "type": "string" },
+        "type": { "type": "string", "enum": ["created", "joined", "left", "completed_operation", "tier_up", "role_changed", "mission_launched"] },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "message": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["id", "guildId", "type", "actorUid", "actorName", "message", "timestamp"]
+    },
     "UserGuildIndex": {
       "title": "UserGuildIndex",
-      "description": "Direct index mapping a user to their primary active guild",
+      "description": "Owner-private index mapping a user to their active guild and cooldown timestamps",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "guildId": { "type": "string" },
         "guildName": { "type": "string" },
         "role": { "type": "string" },
-        "joinedAt": { "type": "string" }
+        "joinedAt": { "type": "string" },
+        "lastCreatedGuildAt": { "type": "string" },
+        "leftGuildCooldowns": { "type": "object" }
       },
       "required": ["userId"]
     },
@@ -277,6 +307,7 @@
         "startedAt": { "type": "string", "maxLength": 40 },
         "endedAt": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["completed", "interrupted"] },
+        "activityKey": { "type": "string", "maxLength": 160 },
         "linkedGoalId": { "type": "string", "maxLength": 128 },
         "linkedGoalTitle": { "type": "string", "maxLength": 160 },
         "linkedMissionId": { "type": "string", "maxLength": 128 },
@@ -385,6 +416,34 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "FocusAggregates": {
+      "title": "FocusAggregates",
+      "description": "Running daily and per-activity Focus Command Center aggregates maintained per user for fast analytics without full session scans",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "totalCompletedSeconds": { "type": "number" },
+        "totalInterruptedSeconds": { "type": "number" },
+        "totalCompletedSessions": { "type": "number" },
+        "totalInterruptedSessions": { "type": "number" },
+        "daily": { "type": "object" },
+        "activities": { "type": "object" },
+        "accountedSessionIds": { "type": "array" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "version",
+        "updatedAt",
+        "totalCompletedSeconds",
+        "totalInterruptedSeconds",
+        "totalCompletedSessions",
+        "totalInterruptedSessions"
+      ]
     }
   },
   "firestore": {
@@ -399,6 +458,10 @@
     "/users/{userId}/focus_sessions/{sessionId}": {
       "schema": "FocusSession",
       "description": "Immutable owner-private Focus Command Center session records"
+    },
+    "/users/{userId}/focus_aggregates/{aggId}": {
+      "schema": "FocusAggregates",
+      "description": "Running daily and per-activity Focus Command Center rollup summaries"
     },
     "/users/{userId}/goals/{goalId}": {
       "schema": "UserGoal",
@@ -451,6 +514,10 @@
     "/guilds/{guildId}/missions/{missionId}/claims/{userId}": {
       "schema": "GuildRewardClaim",
       "description": "Single-claim reward ledger"
+    },
+    "/guilds/{guildId}/activity/{eventId}": {
+      "schema": "GuildActivityEvent",
+      "description": "Member-only guild activity feed"
     },
     "/moderation_reports/{reportId}": {
       "schema": "ModerationReport",

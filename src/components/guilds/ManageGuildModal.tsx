@@ -25,6 +25,7 @@ import {
   GuildInvitation,
   GuildRole,
   GuildEmblem,
+  GuildEmblemConfig,
   GuildColor,
   GuildVisibility,
   GuildJoinPolicy,
@@ -45,7 +46,12 @@ import {
   updateGuildSettings,
   configureWeeklyGuildMission
 } from '../../services/guildService';
-import { GuildEmblemIcon } from './GuildEmblemIcon';
+import {
+  GUILD_EMBLEM_PALETTES,
+  getRoleDisplayLabel,
+  resolveGuildEmblemConfig
+} from '../../data/guildSystemData';
+import { GuildEmblemDesigner } from './GuildEmblemSvg';
 import { ProfileAvatar } from '../ProfileAvatar';
 import { playSound } from '../../utils/sound';
 
@@ -62,28 +68,6 @@ interface ManageGuildModalProps {
   onGuildDisbanded: () => void;
   soundEnabled: boolean;
 }
-
-const EMBLEMS: GuildEmblem[] = [
-  'crown',
-  'shield',
-  'swords',
-  'flame',
-  'dragon',
-  'eye',
-  'skull',
-  'phoenix',
-  'lightning',
-  'castle'
-];
-
-const COLORS: { id: GuildColor; hex: string; label: string }[] = [
-  { id: 'crimson', hex: '#DC2626', label: 'Crimson' },
-  { id: 'cyan', hex: '#FAFAFA', label: 'Bone White' },
-  { id: 'blue', hex: '#A1A1AA', label: 'Steel' },
-  { id: 'gold', hex: '#D4D4D8', label: 'Ash' },
-  { id: 'purple', hex: '#52525B', label: 'Graphite' },
-  { id: 'emerald', hex: '#71717A', label: 'Obsidian' }
-];
 
 const FOCUS_OPTIONS: GuildFocus[] = [
   'Study',
@@ -138,9 +122,13 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
   const [inviteDays, setInviteDays] = useState(7);
 
   const [editName, setEditName] = useState(guild.name);
+  const [editMotto, setEditMotto] = useState(guild.motto || '');
   const [editDesc, setEditDesc] = useState(guild.description);
   const [editEmblem, setEditEmblem] = useState<GuildEmblem>(guild.emblem);
   const [editColor, setEditColor] = useState<GuildColor>(guild.color);
+  const [editEmblemConfig, setEditEmblemConfig] = useState<GuildEmblemConfig>(() =>
+    resolveGuildEmblemConfig(guild)
+  );
   const [editVisibility, setEditVisibility] = useState<GuildVisibility>(guild.visibility);
   const [editJoinPolicy, setEditJoinPolicy] = useState<GuildJoinPolicy>(guild.joinPolicy);
   const [editFocus, setEditFocus] = useState<GuildFocus>(guild.focus || 'General Growth');
@@ -156,9 +144,11 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
 
   useEffect(() => {
     setEditName(guild.name);
+    setEditMotto(guild.motto || '');
     setEditDesc(guild.description);
     setEditEmblem(guild.emblem);
     setEditColor(guild.color);
+    setEditEmblemConfig(resolveGuildEmblemConfig(guild));
     setEditVisibility(guild.visibility);
     setEditJoinPolicy(guild.joinPolicy);
     setEditFocus(guild.focus || 'General Growth');
@@ -211,11 +201,21 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
       setActionInProgress(targetUser.userId);
       setErrorMessage(null);
       playSound('click', soundEnabled);
-      await updateMemberRole(guild.id, targetUser.userId, newRole);
+      const actor = members.find((m) => m.userId === currentUserId);
+      await updateMemberRole(
+        guild.id,
+        targetUser.userId,
+        newRole,
+        currentUserId,
+        actor?.displayName || 'Founder',
+        targetUser.displayName
+      );
       setMembers((prev) =>
         prev.map((m) => (m.userId === targetUser.userId ? { ...m, role: newRole } : m))
       );
-      setStatusMessage(`Updated ${targetUser.displayName}'s role to ${newRole.toUpperCase()}.`);
+      setStatusMessage(
+        `Updated ${targetUser.displayName}'s role to ${getRoleDisplayLabel(newRole)}.`
+      );
     } catch (err: any) {
       setErrorMessage(err.message || 'Role change rejected.');
     } finally {
@@ -263,7 +263,8 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
       setActionInProgress(req.userId);
       setErrorMessage(null);
       playSound('click', soundEnabled);
-      await respondToJoinRequest(guild.id, req, accept);
+      const actor = members.find((m) => m.userId === currentUserId);
+      await respondToJoinRequest(guild.id, req, accept, currentUserId, actor?.displayName || 'Officer');
       setRequests((prev) => prev.filter((r) => r.userId !== req.userId));
       if (accept) {
         onGuildUpdated({ ...guild, memberCount: guild.memberCount + 1 });
@@ -289,7 +290,8 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
         guild.name,
         currentUserId,
         inviteMaxUses,
-        inviteDays
+        inviteDays,
+        guild.maxMembers
       );
       setInvitations((prev) => [newInv, ...prev]);
       setStatusMessage('Invitation token generated.');
@@ -331,11 +333,17 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
       setErrorMessage(null);
       playSound('click', soundEnabled);
 
+      const matchedPalette =
+        GUILD_EMBLEM_PALETTES.find((p) => p.id === editEmblemConfig.paletteId) ||
+        GUILD_EMBLEM_PALETTES[0];
+
       const updated = await updateGuildSettings(guild, {
         name: editName,
+        motto: editMotto,
         description: editDesc,
-        emblem: editEmblem,
-        color: editColor,
+        emblem: editEmblemConfig.icon || editEmblem,
+        color: matchedPalette.legacyColor || editColor,
+        emblemConfig: editEmblemConfig,
         visibility: editVisibility,
         joinPolicy: editJoinPolicy,
         focus: editFocus,
@@ -358,17 +366,20 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
       setActionInProgress('save_mission');
       setErrorMessage(null);
       playSound('click', soundEnabled);
+      const actor = members.find((m) => m.userId === currentUserId);
 
       const updatedMission = await configureWeeklyGuildMission(
         guild.id,
         missionCat,
-        missionTarget
+        missionTarget,
+        currentUserId,
+        actor?.displayName || 'Officer'
       );
       if (onMissionUpdated) {
         onMissionUpdated(updatedMission);
       }
       playSound('achievement', soundEnabled);
-      setStatusMessage(`Weekly mission updated: ${updatedMission.title}.`);
+      setStatusMessage(`Weekly operation updated: ${updatedMission.title}.`);
     } catch (err: any) {
       setErrorMessage(err.message || 'Could not update weekly mission.');
       playSound('failure', soundEnabled);
@@ -622,7 +633,7 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
                             }`}
                           >
                             {m.role === 'owner' && <Crown className="w-3 h-3" />}
-                            <span>{m.role}</span>
+                            <span>{getRoleDisplayLabel(m.role)}</span>
                           </span>
                         </div>
                         <p className="text-[11px] font-mono tabular-nums text-[#71717A] mt-0.5">
@@ -950,6 +961,20 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
 
             <div className="space-y-1.5">
               <label className="text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold block">
+                Motto
+              </label>
+              <input
+                type="text"
+                value={editMotto}
+                onChange={(e) => setEditMotto(e.target.value)}
+                maxLength={80}
+                placeholder="Guild motto..."
+                className="w-full bg-[#08080A] border border-[#24242C] rounded-[2px] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder-[#71717A] focus:outline-none focus:border-[#DC2626]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold block">
                 Description
               </label>
               <textarea
@@ -962,43 +987,19 @@ export const ManageGuildModal: React.FC<ManageGuildModalProps> = ({
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 pt-1">
               <label className="text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] font-semibold block">
-                Emblem & Tone
+                SVG Emblem Designer
               </label>
-              <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-                {EMBLEMS.map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => setEditEmblem(em)}
-                    className={`p-1.5 rounded-[2px] border flex items-center justify-center cursor-pointer ${
-                      editEmblem === em
-                        ? 'border-[#DC2626] bg-[#19191F]'
-                        : 'border-[#24242C] bg-[#0B0B0E]'
-                    }`}
-                  >
-                    <GuildEmblemIcon emblem={em} color={editColor} size="sm" />
-                  </button>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-2 pt-1">
-                {COLORS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setEditColor(c.id)}
-                    className={`px-2.5 py-1.5 rounded-[2px] border text-[11px] font-mono flex items-center gap-1.5 cursor-pointer ${
-                      editColor === c.id
-                        ? 'border-[#DC2626] bg-[#19191F] text-[#FAFAFA] font-bold'
-                        : 'border-[#24242C] bg-[#0B0B0E] text-[#A1A1AA]'
-                    }`}
-                  >
-                    <span className="w-2 h-2 rounded-[1px]" style={{ backgroundColor: c.hex }} />
-                    <span>{c.label}</span>
-                  </button>
-                ))}
-              </div>
+              <GuildEmblemDesigner
+                value={editEmblemConfig}
+                onChange={(next) => {
+                  setEditEmblemConfig(next);
+                  setEditEmblem(next.icon);
+                }}
+                tier={guild.level || 1}
+                compact
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

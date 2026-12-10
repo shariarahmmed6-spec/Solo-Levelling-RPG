@@ -1,5 +1,6 @@
 import React from 'react';
-import { Character } from '../types';
+import { Character, FocusCommandData } from '../types';
+import { formatDurationCompact, selectCanonicalFocusOverview } from '../data/focusCommandData';
 import { useTheme } from '../context/ThemeContext';
 import {
   AreaChart,
@@ -15,16 +16,18 @@ import {
   PolarRadiusAxis,
   Radar
 } from 'recharts';
-import { TrendingUp, BarChart2 } from 'lucide-react';
+import { TrendingUp, BarChart2, Clock } from 'lucide-react';
 
 interface AnalyticsViewProps {
   character: Character;
   xpHistory: { [date: string]: number };
+  focusCommand?: FocusCommandData;
 }
 
-export default function AnalyticsView({ character, xpHistory }: AnalyticsViewProps) {
+export default function AnalyticsView({ character, xpHistory, focusCommand }: AnalyticsViewProps) {
   const { tokens } = useTheme();
   const chartFont = tokens.typography?.mono || 'monospace';
+  const focusOverview = selectCanonicalFocusOverview(focusCommand);
 
   const generateSevenDayXpData = () => {
     const data = [];
@@ -92,6 +95,56 @@ export default function AnalyticsView({ character, xpHistory }: AnalyticsViewPro
           </div>
         </div>
       </div>
+
+      {/* Canonical Focus Execution Overview */}
+      <section
+        aria-label="Focus Execution Overview"
+        className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-[#DC2626]" />
+            <h3 className="text-xs font-semibold text-[#FAFAFA] uppercase font-mono tracking-[0.14em]">
+              Focus Execution Totals
+            </h3>
+          </div>
+          <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
+            {focusOverview.activeDays} {focusOverview.activeDays === 1 ? 'active day' : 'active days'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
+          <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+            <span className="block text-[10px] text-[#71717A]">Today</span>
+            <span className="block text-sm font-bold text-[#FAFAFA] mt-1">
+              {formatDurationCompact(focusOverview.todayMinutes * 60)}
+            </span>
+          </div>
+          <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+            <span className="block text-[10px] text-[#71717A]">Last 7 Days</span>
+            <span className="block text-sm font-bold text-[#FAFAFA] mt-1">
+              {formatDurationCompact(focusOverview.weekMinutes * 60)}
+            </span>
+          </div>
+          <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+            <span className="block text-[10px] text-[#71717A]">Lifetime Focused</span>
+            <span className="block text-sm font-bold text-[#DC2626] mt-1">
+              {formatDurationCompact(focusOverview.totalSeconds)} ({focusOverview.totalHours}h)
+            </span>
+          </div>
+          <div className="bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-3">
+            <span className="block text-[10px] text-[#71717A]">Sessions</span>
+            <span className="block text-sm font-bold text-[#FAFAFA] mt-1">
+              {focusOverview.completedSessions} done
+              {focusOverview.interruptedSessions > 0 && (
+                <span className="text-[#71717A] font-normal text-xs">
+                  {' '}· {focusOverview.interruptedSessions} int.
+                </span>
+              )}
+            </span>
+          </div>
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Attribute Balance Radar */}

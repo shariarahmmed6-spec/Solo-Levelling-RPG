@@ -47,8 +47,12 @@ export interface ProfileFrame {
   requiredStreak?: number;
   requiredAchievements?: number;
   requiredFragments?: number;
+  requiredLifetimeCoins?: number;
+  requiredRelicsCount?: number;
   crateTiers?: ('chest_rare' | 'chest_epic' | 'chest_legendary')[];
   animated?: boolean;
+  premiumSvg?: boolean;
+  motionTier?: 'static' | 'shimmer' | 'sweep' | 'layered';
   borderStyle: string;
   glowColor: string;
 }
@@ -667,6 +671,19 @@ export interface FocusTargetSelection {
   missionId?: string;
   connectedGoalTitle?: string;
   estimatedMinutes?: number;
+  activityKey?: string;
+}
+
+export interface FocusSelectionUnavailableState {
+  title: string;
+  source: FocusTargetSelection['source'];
+  reason: 'deleted' | 'paused' | 'archived';
+  category?: string;
+  connectedGoalTitle?: string;
+  taskId?: string;
+  goalId?: string;
+  questId?: string;
+  updatedAt: string;
 }
 
 export type PersonalTaskPriority = 'low' | 'medium' | 'high';
@@ -739,6 +756,7 @@ export interface FocusSessionRecord {
   startedAt: string; // ISO
   endedAt: string; // ISO
   status: 'completed' | 'interrupted';
+  activityKey?: string;
   linkedGoalId?: string;
   linkedGoalTitle?: string;
   linkedMissionId?: string;
@@ -746,6 +764,50 @@ export interface FocusSessionRecord {
   linkedTaskId?: string;
   xpAwarded: number;
   coinsAwarded: number;
+  undone?: boolean;
+}
+
+export interface FocusDailyAggregateBucket {
+  date: string; // YYYY-MM-DD
+  completedSeconds: number;
+  interruptedSeconds: number;
+  completedSessions: number;
+  interruptedSessions: number;
+  categories?: { [category: string]: number };
+}
+
+export interface FocusActivityAggregateBucket {
+  activityKey: string;
+  taskId?: string;
+  questId?: string;
+  goalId?: string;
+  missionId?: string;
+  title: string;
+  category: string;
+  linkedGoalTitle?: string;
+  completedSeconds: number;
+  interruptedSeconds: number;
+  completedSessions: number;
+  interruptedSessions: number;
+  longestSessionSeconds: number;
+  firstSessionDate: string;
+  lastSessionDate: string;
+  lastStartedAt: string;
+  dailySeconds?: { [date: string]: number };
+}
+
+export interface FocusRunningAggregates {
+  id?: string;
+  userId?: string;
+  version: number;
+  updatedAt: string;
+  totalCompletedSeconds: number;
+  totalInterruptedSeconds: number;
+  totalCompletedSessions: number;
+  totalInterruptedSessions: number;
+  daily: { [date: string]: FocusDailyAggregateBucket };
+  activities: { [activityKey: string]: FocusActivityAggregateBucket };
+  accountedSessionIds: string[];
 }
 
 export interface FocusCommandData {
@@ -754,7 +816,9 @@ export interface FocusCommandData {
   selectedTarget: FocusTargetSelection | null;
   activeTimer: FocusActiveTimerState | null;
   sessions: FocusSessionRecord[];
+  aggregates?: FocusRunningAggregates;
   selectionClearedNotice?: string | null;
+  selectionUnavailableState?: FocusSelectionUnavailableState | null;
 }
 
 export interface PersonalJourneyData {

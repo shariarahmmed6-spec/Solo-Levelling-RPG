@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  FocusRunningAggregates,
   FocusSessionRecord,
   FocusTargetSelection,
   FocusTask,
@@ -28,6 +29,7 @@ import {
 } from '../../utils/questDisplay';
 import {
   getEligibleDailyQuests,
+  getVisibleCompletedQuests,
   isMissionActiveForGoals
 } from '../../data/goalManagementData';
 import {
@@ -52,6 +54,7 @@ interface FocusTaskWorkspaceProps {
   tasks: FocusTask[];
   personalTasks?: PersonalTask[];
   focusSessions?: FocusSessionRecord[];
+  focusAggregates?: FocusRunningAggregates | null;
   todayStr?: string;
   selectedTarget: FocusTargetSelection | null;
   todayQuests: Quest[];
@@ -75,13 +78,14 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
   tasks,
   personalTasks = [],
   focusSessions = [],
+  focusAggregates = null,
   todayStr,
   selectedTarget,
   todayQuests,
   userGoals,
   ambitions,
   missions,
-  timerLocked,
+  timerLocked: _timerLocked,
   onSelectTarget,
   onCreateTask,
   onUpdateTask,
@@ -95,7 +99,9 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [showTaskForm, setShowTaskForm] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
-  const [collapsedQuestCategories, setCollapsedQuestCategories] = useState<Set<string>>(() => new Set());
+  const [collapsedQuestCategories, setCollapsedQuestCategories] = useState<Set<string>>(
+    () => new Set(['__completed_quests__'])
+  );
 
   // Task Form State
   const [title, setTitle] = useState('');
@@ -160,12 +166,21 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
     return list;
   }, [userGoals, ambitions, missions]);
 
-  const pendingPersonalTasks = useMemo(
-    () =>
-      getTodayPlanTasks(personalTasks, resolvedTodayStr).filter(
-        (t) => !t.completed && (categoryFilter === 'All' || t.category === categoryFilter)
-      ),
-    [personalTasks, resolvedTodayStr, categoryFilter]
+  const allTodayPersonalTasks = useMemo(() => {
+    const filtered = getTodayPlanTasks(personalTasks, resolvedTodayStr).filter(
+      (t) => categoryFilter === 'All' || t.category === categoryFilter
+    );
+    return [...filtered].sort((a, b) => Number(Boolean(a.completed)) - Number(Boolean(b.completed)));
+  }, [personalTasks, resolvedTodayStr, categoryFilter]);
+
+  const openPersonalTasksCount = useMemo(
+    () => allTodayPersonalTasks.filter((t) => !t.completed).length,
+    [allTodayPersonalTasks]
+  );
+
+  const completedPersonalTasksCount = useMemo(
+    () => allTodayPersonalTasks.filter((t) => t.completed).length,
+    [allTodayPersonalTasks]
   );
 
   const totalOpenTasksCount = useMemo(
@@ -190,6 +205,11 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
 
   const activeQuests = useMemo(
     () => getEligibleDailyQuests(todayQuests, userGoals),
+    [todayQuests, userGoals]
+  );
+
+  const completedQuests = useMemo(
+    () => getVisibleCompletedQuests(todayQuests, userGoals),
     [todayQuests, userGoals]
   );
 
@@ -457,22 +477,27 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
           )}
 
           <div className="divide-y divide-[#24242C] max-h-[440px] overflow-y-auto">
-            {/* Today's Personal Tasks from MY TASKS */}
-            {pendingPersonalTasks.length > 0 && (
+            {/* Today's Personal Tasks from MY TASKS (open + completed selectable for extra focus) */}
+            {allTodayPersonalTasks.length > 0 && (
               <div id="focus-personal-tasks-group">
                 <div className="px-4 py-2 bg-[#0B0B0E] flex items-center justify-between gap-2">
                   <span className="text-[10px] font-mono font-semibold uppercase tracking-[0.12em] text-[#A1A1AA]">
                     My Tasks · Today
                   </span>
                   <span className="text-[10px] font-mono text-[#71717A] tabular-nums">
-                    {pendingPersonalTasks.length} open
+                    {openPersonalTasksCount} open
+                    {completedPersonalTasksCount > 0 ? ` · ${completedPersonalTasksCount} completed` : ''}
                   </span>
                 </div>
                 <div className="divide-y divide-[#24242C]">
-                  {pendingPersonalTasks.map((ptask) => {
+                  {allTodayPersonalTasks.map((ptask) => {
                     const isSelected =
                       selectedTarget?.source === 'task' && selectedTarget.taskId === ptask.id;
-                    const loggedMins = getTaskAccumulatedFocusMinutes(ptask.id, focusSessions);
+                    const loggedMins = getTaskAccumulatedFocusMinutes(
+                      ptask.id,
+                      focusSessions,
+                      focusAggregates
+                    );
 
                     return (
                       <div
@@ -486,13 +511,22 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                         }`}
                       >
                         <div className="min-w-0 flex-1 space-y-1">
-                          <p
-                            className={`text-xs font-semibold leading-snug break-words ${
-                              isSelected ? 'text-[#FAFAFA] whitespace-normal' : 'text-[#FAFAFA] line-clamp-2'
-                            }`}
-                          >
-                            {ptask.title}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p
+                              className={`text-xs font-semibold leading-snug break-words ${
+                                ptask.completed
+                                  ? 'text-[#A1A1AA]'
+                                  : 'text-[#FAFAFA]'
+                              } ${isSelected ? 'whitespace-normal' : 'line-clamp-2'}`}
+                            >
+                              {ptask.title}
+                            </p>
+                            {ptask.completed && (
+                              <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 border border-[#383844] text-[#A1A1AA] rounded-[2px] shrink-0">
+                                Completed
+                              </span>
+                            )}
+                          </div>
                           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-[#71717A]">
                             <span className={priorityColorClass(ptask.priority)}>
                               {priorityLabel(ptask.priority)}
@@ -516,16 +550,12 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
 
                         <button
                           type="button"
-                          disabled={timerLocked}
                           aria-pressed={isSelected}
                           aria-label={
                             isSelected ? `${ptask.title} selected` : `Select ${ptask.title}`
                           }
-                          onClick={() => {
-                            if (timerLocked) return;
-                            onSelectTarget(buildFocusTargetFromPersonalTask(ptask));
-                          }}
-                          className={`min-h-[34px] px-3 py-1 text-[10px] font-mono font-semibold uppercase tracking-wider rounded-[2px] border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                          onClick={() => onSelectTarget(buildFocusTargetFromPersonalTask(ptask))}
+                          className={`min-h-[34px] px-3 py-1 text-[10px] font-mono font-semibold uppercase tracking-wider rounded-[2px] border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors ${
                             isSelected
                               ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
                               : 'bg-[#0B0B0E] border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#383844]'
@@ -541,7 +571,7 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
               </div>
             )}
 
-            {pendingPersonalTasks.length === 0 && sortedTasks.length === 0 ? (
+            {allTodayPersonalTasks.length === 0 && sortedTasks.length === 0 ? (
               <div className="p-6 text-center space-y-2">
                 <p className="text-xs text-[#A1A1AA]">
                   No focus tasks queued yet. Create a task or select an existing daily quest or goal.
@@ -559,11 +589,15 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
               sortedTasks.map((task) => {
                 const isSelected =
                   selectedTarget?.source === 'task' && selectedTarget.taskId === task.id;
+                const loggedMins = Math.max(
+                  task.totalFocusedMinutes || 0,
+                  getTaskAccumulatedFocusMinutes(task.id, focusSessions, focusAggregates)
+                );
                 return (
                   <div
                     key={task.id}
                     className={`px-4 py-3 flex items-start gap-2.5 transition-colors ${
-                      isSelected ? 'bg-[#19191F]' : 'hover:bg-[#19191F]'
+                      isSelected ? 'bg-[#19191F] border border-[#DC2626]/50' : 'hover:bg-[#19191F]'
                     }`}
                   >
                     <button
@@ -581,13 +615,20 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
 
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <p
-                          className={`text-xs font-semibold truncate ${
-                            task.completed ? 'line-through text-[#71717A]' : 'text-[#FAFAFA]'
-                          }`}
-                        >
-                          {task.title}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p
+                            className={`text-xs font-semibold truncate ${
+                              task.completed ? 'line-through text-[#71717A]' : 'text-[#FAFAFA]'
+                            }`}
+                          >
+                            {task.title}
+                          </p>
+                          {task.completed && (
+                            <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 border border-[#383844] text-[#A1A1AA] rounded-[2px] shrink-0">
+                              Completed
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] font-mono text-[#71717A] tabular-nums shrink-0">
                           {task.estimatedMinutes}m
                         </span>
@@ -599,11 +640,11 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                         <span className={priorityColorClass(task.priority)}>
                           {priorityLabel(task.priority)}
                         </span>
-                        {task.totalFocusedMinutes > 0 && (
+                        {loggedMins > 0 && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="tabular-nums text-[#A1A1AA]">
-                              {task.totalFocusedMinutes}m logged
+                              {loggedMins}m logged
                             </span>
                           </>
                         )}
@@ -616,30 +657,30 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                       )}
 
                       <div className="flex items-center gap-2 pt-1">
-                        {!task.completed && (
-                          <button
-                            type="button"
-                            disabled={timerLocked}
-                            onClick={() =>
-                              onSelectTarget({
-                                source: 'task',
-                                taskId: task.id,
-                                title: task.title,
-                                category: task.category,
-                                goalId: task.linkedGoalId,
-                                connectedGoalTitle: task.linkedGoalTitle,
-                                missionId: task.linkedMissionId
-                              })
-                            }
-                            className={`min-h-[32px] px-2.5 py-1 text-[11px] font-mono font-semibold rounded-[2px] border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                              isSelected
-                                ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
-                                : 'bg-[#0B0B0E] border-[#24242C] text-[#FAFAFA] hover:border-[#383844]'
-                            }`}
-                          >
-                            {isSelected ? 'Selected' : 'Focus This'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            onSelectTarget({
+                              source: 'task',
+                              taskId: task.id,
+                              title: task.title,
+                              category: task.category,
+                              goalId: task.linkedGoalId,
+                              connectedGoalTitle: task.linkedGoalTitle,
+                              missionId: task.linkedMissionId,
+                              estimatedMinutes: task.estimatedMinutes,
+                              activityKey: `task:${task.id}`
+                            })
+                          }
+                          className={`min-h-[32px] px-2.5 py-1 text-[11px] font-mono font-semibold rounded-[2px] border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
+                              : 'bg-[#0B0B0E] border-[#24242C] text-[#FAFAFA] hover:border-[#383844]'
+                          }`}
+                        >
+                          {isSelected ? 'Selected' : 'Focus This'}
+                        </button>
                         <button
                           type="button"
                           aria-label={`Edit ${task.title}`}
@@ -670,41 +711,155 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
       {queueTab === 'quests' && (
         <div id="focus-quest-selector" className="flex-1 flex flex-col min-h-0">
           <div className="max-h-[440px] overflow-y-auto divide-y divide-[#24242C]">
-            {activeQuests.length === 0 ? (
+            {activeQuests.length === 0 && completedQuests.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#71717A]">
                 All daily quests for today are completed or none are scheduled.
               </div>
             ) : (
-              groupedActiveQuests.map(({ category: groupTitle, quests: groupQuests }) => {
-                const isGroupCollapsed = collapsedQuestCategories.has(groupTitle);
-                const groupSlug = groupTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+              <>
+                {groupedActiveQuests.map(({ category: groupTitle, quests: groupQuests }) => {
+                  const isGroupCollapsed = collapsedQuestCategories.has(groupTitle);
+                  const groupSlug = groupTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
-                return (
-                  <div key={groupTitle} id={`focus-quest-group-${groupSlug}`}>
+                  return (
+                    <div key={groupTitle} id={`focus-quest-group-${groupSlug}`}>
+                      <button
+                        type="button"
+                        aria-expanded={!isGroupCollapsed}
+                        onClick={() => toggleQuestCategory(groupTitle)}
+                        className="w-full px-4 py-2 bg-[#0B0B0E] flex items-center justify-between gap-2 text-left cursor-pointer group hover:text-[#FAFAFA] transition-colors"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <ChevronDown
+                            className={`w-3 h-3 text-[#71717A] group-hover:text-[#FAFAFA] shrink-0 transition-transform duration-150 ${
+                              isGroupCollapsed ? '-rotate-90' : ''
+                            }`}
+                          />
+                          <span className="text-[10px] font-mono font-semibold uppercase tracking-[0.12em] text-[#A1A1AA] group-hover:text-[#FAFAFA] truncate">
+                            {groupTitle}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-[#71717A] tabular-nums shrink-0">
+                          {groupQuests.length} open
+                        </span>
+                      </button>
+
+                      {!isGroupCollapsed && (
+                        <div className="divide-y divide-[#24242C] animate-quest-reveal">
+                          {groupQuests.map((quest, idx) => {
+                            const isSelected =
+                              selectedTarget?.source === 'quest' && selectedTarget.questId === quest.id;
+                            const parsed = parseQuestDisplay(quest, idx);
+                            const connectedGoal = getConnectedGoalLabel(
+                              quest,
+                              missions,
+                              userGoals,
+                              ambitions
+                            );
+                            const showConnectedGoal =
+                              Boolean(connectedGoal) &&
+                              connectedGoal!.toLowerCase() !== parsed.title.toLowerCase();
+
+                            const handleSelectQuest = () => {
+                              onSelectTarget({
+                                source: 'quest',
+                                questId: quest.id,
+                                title: parsed.title,
+                                category: mapQuestOrGoalCategoryToFocusCategory(quest.category),
+                                missionId: quest.missionId,
+                                connectedGoalTitle: connectedGoal,
+                                activityKey: `quest:${quest.id}`
+                              });
+                            };
+
+                            return (
+                              <div
+                                key={quest.id}
+                                id={`focus-quest-row-${quest.id}`}
+                                data-selected={isSelected ? 'true' : 'false'}
+                                className={`px-4 py-2.5 flex items-start sm:items-center justify-between gap-3 transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#19191F] border border-[#DC2626]/50'
+                                    : 'hover:bg-[#19191F]'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <p
+                                    className={`text-xs font-semibold leading-snug break-words ${
+                                      isSelected
+                                        ? 'text-[#FAFAFA] whitespace-normal'
+                                        : 'text-[#FAFAFA] line-clamp-2'
+                                    }`}
+                                  >
+                                    {parsed.title}
+                                  </p>
+
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-[#71717A]">
+                                    <span className={`capitalize ${difficultyColorClass(quest.difficulty)}`}>
+                                      {quest.difficulty}
+                                    </span>
+                                    <span className="text-[#383844]" aria-hidden="true">·</span>
+                                    <span className="text-[#A1A1AA]">{quest.category}</span>
+                                    {showConnectedGoal && (
+                                      <>
+                                        <span className="text-[#383844]" aria-hidden="true">·</span>
+                                        <span className="text-[#71717A] truncate max-w-[180px]">
+                                          {connectedGoal}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  aria-label={isSelected ? `${parsed.title} selected` : `Select ${parsed.title}`}
+                                  onClick={handleSelectQuest}
+                                  className={`min-h-[34px] px-3 py-1 text-[10px] font-mono font-semibold uppercase tracking-wider rounded-[2px] border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
+                                      : 'bg-[#0B0B0E] border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#383844]'
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-3 h-3 shrink-0" />}
+                                  <span>{isSelected ? 'SELECTED' : 'SELECT'}</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {completedQuests.length > 0 && (
+                  <div id="focus-quest-group-completed-today">
                     <button
                       type="button"
-                      aria-expanded={!isGroupCollapsed}
-                      onClick={() => toggleQuestCategory(groupTitle)}
+                      aria-expanded={!collapsedQuestCategories.has('__completed_quests__')}
+                      onClick={() => toggleQuestCategory('__completed_quests__')}
                       className="w-full px-4 py-2 bg-[#0B0B0E] flex items-center justify-between gap-2 text-left cursor-pointer group hover:text-[#FAFAFA] transition-colors"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <ChevronDown
                           className={`w-3 h-3 text-[#71717A] group-hover:text-[#FAFAFA] shrink-0 transition-transform duration-150 ${
-                            isGroupCollapsed ? '-rotate-90' : ''
+                            collapsedQuestCategories.has('__completed_quests__') ? '-rotate-90' : ''
                           }`}
                         />
-                        <span className="text-[10px] font-mono font-semibold uppercase tracking-[0.12em] text-[#A1A1AA] group-hover:text-[#FAFAFA] truncate">
-                          {groupTitle}
+                        <span className="text-[10px] font-mono font-semibold uppercase tracking-[0.12em] text-[#71717A] group-hover:text-[#FAFAFA] truncate">
+                          Completed Today
                         </span>
                       </div>
                       <span className="text-[10px] font-mono text-[#71717A] tabular-nums shrink-0">
-                        {groupQuests.length} open
+                        {completedQuests.length} done
                       </span>
                     </button>
 
-                    {!isGroupCollapsed && (
-                      <div className="divide-y divide-[#24242C] animate-quest-reveal">
-                        {groupQuests.map((quest, idx) => {
+                    {!collapsedQuestCategories.has('__completed_quests__') && (
+                      <div className="divide-y divide-[#24242C]">
+                        {completedQuests.map((quest, idx) => {
                           const isSelected =
                             selectedTarget?.source === 'quest' && selectedTarget.questId === quest.id;
                           const parsed = parseQuestDisplay(quest, idx);
@@ -714,21 +869,6 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                             userGoals,
                             ambitions
                           );
-                          const showConnectedGoal =
-                            Boolean(connectedGoal) &&
-                            connectedGoal!.toLowerCase() !== parsed.title.toLowerCase();
-
-                          const handleSelectQuest = () => {
-                            if (timerLocked) return;
-                            onSelectTarget({
-                              source: 'quest',
-                              questId: quest.id,
-                              title: parsed.title,
-                              category: mapQuestOrGoalCategoryToFocusCategory(quest.category),
-                              missionId: quest.missionId,
-                              connectedGoalTitle: connectedGoal
-                            });
-                          };
 
                           return (
                             <div
@@ -742,40 +882,35 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                               }`}
                             >
                               <div className="min-w-0 flex-1 space-y-1">
-                                <p
-                                  className={`text-xs font-semibold leading-snug break-words ${
-                                    isSelected
-                                      ? 'text-[#FAFAFA] whitespace-normal'
-                                      : 'text-[#FAFAFA] line-clamp-2'
-                                  }`}
-                                >
-                                  {parsed.title}
-                                </p>
-
-                                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-[#71717A]">
-                                  <span className={`capitalize ${difficultyColorClass(quest.difficulty)}`}>
-                                    {quest.difficulty}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="text-xs font-semibold text-[#A1A1AA] leading-snug break-words">
+                                    {parsed.title}
+                                  </p>
+                                  <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 border border-[#383844] text-[#A1A1AA] rounded-[2px] shrink-0">
+                                    Completed
                                   </span>
-                                  <span className="text-[#383844]" aria-hidden="true">·</span>
-                                  <span className="text-[#A1A1AA]">{quest.category}</span>
-                                  {showConnectedGoal && (
-                                    <>
-                                      <span className="text-[#383844]" aria-hidden="true">·</span>
-                                      <span className="text-[#71717A] truncate max-w-[180px]">
-                                        {connectedGoal}
-                                      </span>
-                                    </>
-                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-[#71717A]">
+                                  <span>{quest.category}</span>
                                 </div>
                               </div>
 
                               <button
                                 type="button"
-                                disabled={timerLocked}
                                 aria-pressed={isSelected}
                                 aria-label={isSelected ? `${parsed.title} selected` : `Select ${parsed.title}`}
-                                onClick={handleSelectQuest}
-                                className={`min-h-[34px] px-3 py-1 text-[10px] font-mono font-semibold uppercase tracking-wider rounded-[2px] border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                                onClick={() =>
+                                  onSelectTarget({
+                                    source: 'quest',
+                                    questId: quest.id,
+                                    title: parsed.title,
+                                    category: mapQuestOrGoalCategoryToFocusCategory(quest.category),
+                                    missionId: quest.missionId,
+                                    connectedGoalTitle: connectedGoal,
+                                    activityKey: `quest:${quest.id}`
+                                  })
+                                }
+                                className={`min-h-[34px] px-3 py-1 text-[10px] font-mono font-semibold uppercase tracking-wider rounded-[2px] border whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors ${
                                   isSelected
                                     ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
                                     : 'bg-[#0B0B0E] border-[#24242C] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#383844]'
@@ -790,8 +925,8 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                       </div>
                     )}
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
         </div>
@@ -860,7 +995,7 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
 
                   <button
                     type="button"
-                    disabled={timerLocked}
+                    aria-pressed={isSelected}
                     onClick={() =>
                       onSelectTarget({
                         source: 'goal',
@@ -868,10 +1003,11 @@ export const FocusTaskWorkspace: React.FC<FocusTaskWorkspaceProps> = ({
                         missionId: goal.missionId,
                         title: goal.title,
                         category: goal.category,
-                        connectedGoalTitle: goal.title
+                        connectedGoalTitle: goal.title,
+                        activityKey: `goal:${goal.id}`
                       })
                     }
-                    className={`min-h-[36px] px-3 py-1.5 text-[11px] font-mono font-semibold rounded-[2px] border whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    className={`min-h-[36px] px-3 py-1.5 text-[11px] font-mono font-semibold rounded-[2px] border whitespace-nowrap shrink-0 cursor-pointer ${
                       isSelected
                         ? 'bg-[#DC2626] border-[#DC2626] text-[#FAFAFA]'
                         : 'bg-[#0B0B0E] border-[#24242C] text-[#FAFAFA] hover:border-[#383844]'

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   FocusCommandData,
   FocusCommandSettings,
+  FocusSelectionUnavailableState,
   FocusSessionMode,
   FocusSessionRecord,
   FocusTargetSelection,
@@ -14,14 +16,18 @@ import {
 } from '../types';
 import {
   applyPresetToSettings,
+  buildCanonicalFocusAggregates,
   computeDailyFocusAnalytics,
   computeRemainingSeconds,
   computeWeeklyFocusAnalytics,
+  deduplicateFocusSessions,
+  deriveFocusSelectionActivityKey,
   extendBreakPhase,
   formatDurationHuman,
   getLocalDateStringFromMs,
   pauseActiveTimer,
   persistActiveTimerSnapshot,
+  resolveFocusSelectionStatus,
   resumeActiveTimer,
   skipBreakPhase,
   startNewFocusTimer,
@@ -38,15 +44,19 @@ import {
 import { FocusTimerPanel } from './focus/FocusTimerPanel';
 import { FocusTaskWorkspace } from './focus/FocusTaskWorkspace';
 import { FocusAnalyticsPanel } from './focus/FocusAnalyticsPanel';
+import { FocusActivityHistoryPanel } from './focus/FocusActivityHistoryPanel';
 import { FocusHistoryPanel } from './focus/FocusHistoryPanel';
 import { FocusSettingsPanel } from './focus/FocusSettingsPanel';
 import {
+  AlertTriangle,
   BarChart3,
   Bookmark,
   Clock,
+  FolderKanban,
   History,
   ListTodo,
-  Settings
+  Settings,
+  X
 } from 'lucide-react';
 
 export interface FocusModeProps {
@@ -58,13 +68,14 @@ export interface FocusModeProps {
   personalTasks?: PersonalTask[];
   soundEnabled: boolean;
   userId?: string;
+  firebaseUser?: User | null;
   onUpdateFocusData: (updater: (prev: FocusCommandData) => FocusCommandData) => void;
   onRecordFocusSession: (session: FocusSessionRecord) => void;
   onNavigateTab?: (tab: string) => void;
 }
 
-type DesktopSubTab = 'analytics' | 'history' | 'settings';
-type MobileSubTab = 'tasks' | 'analytics' | 'history' | 'settings';
+type DesktopSubTab = 'analytics' | 'activities' | 'history' | 'settings';
+type MobileSubTab = 'tasks' | 'analytics' | 'activities' | 'history' | 'settings';
 
 export default function FocusMode({
   focusData,
@@ -75,6 +86,7 @@ export default function FocusMode({
   personalTasks = [],
   soundEnabled,
   userId,
+  firebaseUser = null,
   onUpdateFocusData,
   onRecordFocusSession,
   onNavigateTab
@@ -83,10 +95,16 @@ export default function FocusMode({
   const [desktopTab, setDesktopTab] = useState<DesktopSubTab>('analytics');
   const [mobileTab, setMobileTab] = useState<MobileSubTab>('tasks');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [pendingTargetSwitch, setPendingTargetSwitch] = useState<FocusTargetSelection | null>(null);
 
   const activeTimer = focusData.activeTimer;
   const isTimerRunning = activeTimer?.status === 'running';
   const isTimerLocked = activeTimer?.status === 'running' || activeTimer?.status === 'paused';
+  const isFocusSessionActive = Boolean(
+    activeTimer &&
+      activeTimer.phase === 'focus' &&
+      (activeTimer.status === 'running' || activeTimer.status === 'paused')
+  );
 
   // Live wall-clock tick purely for countdown display (actual completion is handled globally in App.tsx)
   useEffect(() => {
@@ -116,10 +134,11 @@ export default function FocusMode({
     return () => window.clearTimeout(t);
   }, [statusNotice]);
 
-  const todayKey = useMemo(() => getLocalDateStringFromMs(nowMs), [
+  const todayKey = useMemo(
+    () => getLocalDateStringFromMs(nowMs),
     // Recompute date key only when calendar day could flip
-    Math.floor(nowMs / 60000)
-  ]);
+    [Math.floor(nowMs / 60000)]
+  );
 
   // Shared single-source-of-truth eligibility with Daily Quests
   const todayQuests = useMemo(
@@ -127,7 +146,31 @@ export default function FocusMode({
     [quests, goals, todayKey]
   );
 
-  // Defensively clear Focus selection if its linked quest or goal becomes inactive/deleted
+  // Single live source of truth for the selected target & any deleted/paused/archived status
+  const selectionResolution = useMemo(
+    () =>
+      resolveFocusSelectionStatus(focusData.selectedTarget, {
+        tasks: focusData.tasks,
+        personalTasks,
+        quests,
+        goals,
+        ambitions,
+        missions,
+        unavailableState: focusData.selectionUnavailableState
+      }),
+    [
+      focusData.selectedTarget,
+      focusData.tasks,
+      focusData.selectionUnavailableState,
+      personalTasks,
+      quests,
+      goals,
+      ambitions,
+      missions
+    ]
+  );
+
+  // Preserve clear deleted/paused/archived explanation if selected quest or goal becomes inactive
   useEffect(() => {
     const sel = focusData.selectedTarget;
     if (!sel) return;
@@ -138,11 +181,30 @@ export default function FocusMode({
         matched && isQuestEligibleForActiveDisplay(matched, goals)
       );
       if (!stillEligible) {
+        const linkedGoal = sel.goalId ? goals.find((g) => g.id === sel.goalId) : undefined;
+        const reason: FocusSelectionUnavailableState['reason'] =
+          matched?.cancellationReason === 'goal_paused' || linkedGoal?.status === 'paused'
+            ? 'paused'
+            : matched?.cancellationReason === 'goal_archived' || linkedGoal?.status === 'archived'
+              ? 'archived'
+              : 'deleted';
         const notice =
-          'Your selected focus mission was cleared because its linked goal is no longer active.';
+          reason === 'paused'
+            ? 'Your selected focus mission is unavailable because its goal is paused.'
+            : reason === 'archived'
+              ? 'Your selected focus mission is unavailable because its goal is archived.'
+              : 'Your selected focus mission was cleared because its linked goal is no longer active.';
         onUpdateFocusData((prev) => ({
           ...prev,
           selectedTarget: null,
+          selectionUnavailableState: {
+            title: sel.title,
+            source: 'quest',
+            reason,
+            questId: sel.questId,
+            goalId: sel.goalId,
+            updatedAt: new Date().toISOString()
+          },
           selectionClearedNotice: notice
         }));
         setStatusNotice(notice);
@@ -155,19 +217,37 @@ export default function FocusMode({
         ambitions.filter((a) => a.status === 'active').map((a) => a.id)
       );
       let stillActive = false;
+      let reason: FocusSelectionUnavailableState['reason'] = 'deleted';
       if (sel.goalId.startsWith('mission_')) {
         const mId = sel.goalId.slice('mission_'.length);
         const m = missions.find((item) => item.id === mId);
         stillActive = Boolean(m && isMissionActiveForGoals(m, goals));
       } else {
+        const g = goals.find((item) => item.id === sel.goalId);
+        const a = ambitions.find((item) => item.id === sel.goalId);
         stillActive = activeGoalIds.has(sel.goalId) || activeAmbitionIds.has(sel.goalId);
+        if (!stillActive) {
+          if (g?.status === 'paused' || a?.status === 'paused') reason = 'paused';
+          else if (g?.status === 'archived') reason = 'archived';
+        }
       }
       if (!stillActive) {
         const notice =
-          'Your selected focus goal was cleared because the goal is no longer active.';
+          reason === 'paused'
+            ? 'Your selected focus goal is paused.'
+            : reason === 'archived'
+              ? 'Your selected focus goal was archived.'
+              : 'Your selected focus goal was cleared because the goal is no longer active.';
         onUpdateFocusData((prev) => ({
           ...prev,
           selectedTarget: null,
+          selectionUnavailableState: {
+            title: sel.title,
+            source: 'goal',
+            reason,
+            goalId: sel.goalId,
+            updatedAt: new Date().toISOString()
+          },
           selectionClearedNotice: notice
         }));
         setStatusNotice(notice);
@@ -178,24 +258,43 @@ export default function FocusMode({
   const remainingSeconds = computeRemainingSeconds(activeTimer, focusData.settings, nowMs);
 
   const dailyAnalytics = useMemo(
-    () => computeDailyFocusAnalytics(focusData.sessions, focusData.settings, todayKey),
-    [focusData.sessions, focusData.settings, todayKey]
+    () =>
+      computeDailyFocusAnalytics(
+        focusData.sessions,
+        focusData.settings,
+        todayKey,
+        focusData.aggregates
+      ),
+    [focusData.sessions, focusData.settings, todayKey, focusData.aggregates]
   );
 
   const weeklyAnalytics = useMemo(
-    () => computeWeeklyFocusAnalytics(focusData.sessions, focusData.settings, todayKey),
-    [focusData.sessions, focusData.settings, todayKey]
+    () =>
+      computeWeeklyFocusAnalytics(
+        focusData.sessions,
+        focusData.settings,
+        todayKey,
+        focusData.aggregates
+      ),
+    [focusData.sessions, focusData.settings, todayKey, focusData.aggregates]
   );
 
   const selectedTaskFocusedMinutes = useMemo(() => {
     const activeTaskId =
-      activeTimer?.targetSnapshot?.source === 'task'
-        ? activeTimer.targetSnapshot.taskId
+      selectionResolution.displayTarget?.source === 'task'
+        ? selectionResolution.displayTarget.taskId
         : focusData.selectedTarget?.source === 'task'
           ? focusData.selectedTarget.taskId
           : undefined;
-    return activeTaskId ? getTaskAccumulatedFocusMinutes(activeTaskId, focusData.sessions) : 0;
-  }, [activeTimer?.targetSnapshot, focusData.selectedTarget, focusData.sessions]);
+    return activeTaskId
+      ? getTaskAccumulatedFocusMinutes(activeTaskId, focusData.sessions, focusData.aggregates)
+      : 0;
+  }, [
+    selectionResolution.displayTarget,
+    focusData.selectedTarget,
+    focusData.sessions,
+    focusData.aggregates
+  ]);
 
   const flashNotice = (msg: string) => setStatusNotice(msg);
 
@@ -226,7 +325,10 @@ export default function FocusMode({
     setNowMs(now);
     playFocusSound('focusStart', soundEnabled, focusData.settings.sound);
     onUpdateFocusData((prev) => {
-      const next = startNewFocusTimer(prev, now, true);
+      const resolvedPrev: FocusCommandData = selectionResolution.displayTarget
+        ? { ...prev, selectedTarget: selectionResolution.displayTarget }
+        : prev;
+      const next = startNewFocusTimer(resolvedPrev, now, true);
       persistActiveTimerSnapshot(next.activeTimer);
       return next;
     });
@@ -318,7 +420,10 @@ export default function FocusMode({
     setNowMs(now);
     playFocusSound('focusStart', soundEnabled, focusData.settings.sound);
     onUpdateFocusData((prev) => {
-      const next = startNewFocusTimer(prev, now, true);
+      const resolvedPrev: FocusCommandData = selectionResolution.displayTarget
+        ? { ...prev, selectedTarget: selectionResolution.displayTarget }
+        : prev;
+      const next = startNewFocusTimer(resolvedPrev, now, true);
       persistActiveTimerSnapshot(next.activeTimer);
       return next;
     });
@@ -349,12 +454,43 @@ export default function FocusMode({
   // TASK & TARGET HANDLERS
   // ==========================================
 
-  const handleSelectTarget = (target: FocusTargetSelection) => {
+  const commitTargetSelection = (target: FocusTargetSelection) => {
     playSound('click', soundEnabled);
     setStatusNotice(null);
+    const enrichedTarget: FocusTargetSelection = {
+      ...target,
+      activityKey: deriveFocusSelectionActivityKey(target)
+    };
     onUpdateFocusData((prev) => ({
       ...prev,
-      selectedTarget: target,
+      selectedTarget: enrichedTarget,
+      selectionUnavailableState: null,
+      selectionClearedNotice: null
+    }));
+  };
+
+  const handleSelectTarget = (target: FocusTargetSelection) => {
+    const nextKey = deriveFocusSelectionActivityKey(target);
+    const currentKey = deriveFocusSelectionActivityKey(focusData.selectedTarget);
+
+    if (isFocusSessionActive && focusData.selectedTarget && nextKey !== currentKey) {
+      playSound('click', soundEnabled);
+      setPendingTargetSwitch({
+        ...target,
+        activityKey: nextKey
+      });
+      return;
+    }
+
+    commitTargetSelection(target);
+  };
+
+  const handleClearUnavailableSelection = () => {
+    playSound('click', soundEnabled);
+    onUpdateFocusData((prev) => ({
+      ...prev,
+      selectedTarget: null,
+      selectionUnavailableState: null,
       selectionClearedNotice: null
     }));
   };
@@ -383,8 +519,11 @@ export default function FocusMode({
           category: created.category,
           goalId: created.linkedGoalId,
           missionId: created.linkedMissionId,
-          connectedGoalTitle: created.linkedGoalTitle
-        }
+          connectedGoalTitle: created.linkedGoalTitle,
+          estimatedMinutes: created.estimatedMinutes,
+          activityKey: `task:${created.id}`
+        },
+      selectionUnavailableState: prev.selectedTarget ? prev.selectionUnavailableState : null
     }));
   };
 
@@ -403,7 +542,8 @@ export default function FocusMode({
               category: updates.category ?? prev.selectedTarget.category,
               goalId: updates.linkedGoalId ?? prev.selectedTarget.goalId,
               missionId: updates.linkedMissionId ?? prev.selectedTarget.missionId,
-              connectedGoalTitle: updates.linkedGoalTitle ?? prev.selectedTarget.connectedGoalTitle
+              connectedGoalTitle: updates.linkedGoalTitle ?? prev.selectedTarget.connectedGoalTitle,
+              estimatedMinutes: updates.estimatedMinutes ?? prev.selectedTarget.estimatedMinutes
             }
           : prev.selectedTarget;
       return {
@@ -416,11 +556,24 @@ export default function FocusMode({
 
   const handleDeleteTask = (taskId: string) => {
     playSound('click', soundEnabled);
-    onUpdateFocusData((prev) => ({
-      ...prev,
-      tasks: prev.tasks.filter((t) => t.id !== taskId),
-      selectedTarget: prev.selectedTarget?.taskId === taskId ? null : prev.selectedTarget
-    }));
+    onUpdateFocusData((prev) => {
+      const deletedTask = prev.tasks.find((t) => t.id === taskId);
+      const wasSelected = prev.selectedTarget?.taskId === taskId;
+      return {
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== taskId),
+        selectedTarget: wasSelected ? null : prev.selectedTarget,
+        selectionUnavailableState: wasSelected
+          ? {
+              title: deletedTask?.title || prev.selectedTarget?.title || 'Deleted task',
+              source: 'task',
+              reason: 'deleted',
+              taskId,
+              updatedAt: new Date().toISOString()
+            }
+          : prev.selectionUnavailableState
+      };
+    });
   };
 
   const handleToggleTaskComplete = (taskId: string) => {
@@ -441,8 +594,93 @@ export default function FocusMode({
     }));
   };
 
+  const handleMergeCloudSessions = (incoming: FocusSessionRecord[]) => {
+    if (!incoming || incoming.length === 0) return;
+    onUpdateFocusData((prev) => {
+      const mergedSessions = deduplicateFocusSessions([...(prev.sessions || []), ...incoming]).slice(0, 2000);
+      const mergedAggregates = buildCanonicalFocusAggregates(mergedSessions, prev.aggregates, userId);
+      return {
+        ...prev,
+        sessions: mergedSessions,
+        aggregates: mergedAggregates
+      };
+    });
+  };
+
+  const totalSessionsCount = useMemo(() => {
+    if (focusData.aggregates) {
+      return (
+        focusData.aggregates.totalCompletedSessions + focusData.aggregates.totalInterruptedSessions
+      );
+    }
+    return deduplicateFocusSessions(focusData.sessions).length;
+  }, [focusData.aggregates, focusData.sessions]);
+
+  const startedSessionTitle =
+    activeTimer?.targetSnapshot?.title || focusData.selectedTarget?.title || 'Current session task';
+
   return (
     <div className="space-y-5 pb-[calc(var(--mobile-nav-height,3.5rem)+env(safe-area-inset-bottom,0px)+1.5rem)] md:pb-8">
+      {/* In-app Confirmation Modal for switching tasks mid-session */}
+      {pendingTargetSwitch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="focus-switch-confirm-title"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-[#121216] border border-[#383844] rounded-[2px] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#DC2626] font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span id="focus-switch-confirm-title">Session In Progress</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Cancel switch"
+                onClick={() => setPendingTargetSwitch(null)}
+                className="text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-[#A1A1AA] leading-relaxed">
+              <p>
+                Your running focus timer will still log strictly against the task it started with:{' '}
+                <span className="text-[#FAFAFA] font-semibold">{startedSessionTitle}</span>.
+              </p>
+              <p>
+                Switching now sets{' '}
+                <span className="text-[#FAFAFA] font-semibold">{pendingTargetSwitch.title}</span> as
+                your Current Task for upcoming sessions. Continue?
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingTargetSwitch(null)}
+                className="min-h-[38px] px-4 py-1.5 bg-[#0B0B0E] border border-[#24242C] text-xs font-mono text-[#A1A1AA] hover:text-[#FAFAFA] rounded-[2px] cursor-pointer"
+              >
+                Keep Current
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = pendingTargetSwitch;
+                  setPendingTargetSwitch(null);
+                  commitTargetSelection(chosen);
+                }}
+                className="min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#B91C1C] text-xs font-mono font-semibold text-[#FAFAFA] rounded-[2px] cursor-pointer"
+              >
+                Switch Task
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Command Header */}
       <header className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
@@ -540,6 +778,9 @@ export default function FocusMode({
             onDismissNotification={handleDismissNotification}
             onOpenSettings={handleOpenSettings}
             selectedTaskFocusedMinutes={selectedTaskFocusedMinutes}
+            selectionResolution={selectionResolution}
+            selectionUnavailableState={focusData.selectionUnavailableState}
+            onClearUnavailableSelection={handleClearUnavailableSelection}
           />
         </div>
 
@@ -549,8 +790,9 @@ export default function FocusMode({
             tasks={focusData.tasks}
             personalTasks={personalTasks}
             focusSessions={focusData.sessions}
+            focusAggregates={focusData.aggregates}
             todayStr={todayKey}
-            selectedTarget={focusData.selectedTarget}
+            selectedTarget={selectionResolution.displayTarget ?? focusData.selectedTarget}
             todayQuests={todayQuests}
             userGoals={goals}
             ambitions={ambitions}
@@ -571,12 +813,13 @@ export default function FocusMode({
         <div
           role="tablist"
           aria-label="Focus workspace sections"
-          className="grid grid-cols-4 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-1 gap-1"
+          className="grid grid-cols-5 bg-[#0B0B0E] border border-[#24242C] rounded-[2px] p-1 gap-1"
         >
           {(
             [
               { id: 'tasks', label: 'Tasks', icon: ListTodo },
               { id: 'analytics', label: 'Stats', icon: BarChart3 },
+              { id: 'activities', label: 'Activity', icon: FolderKanban },
               { id: 'history', label: 'History', icon: History },
               { id: 'settings', label: 'Config', icon: Settings }
             ] as const
@@ -593,14 +836,14 @@ export default function FocusMode({
                   setMobileTab(tab.id);
                   playSound('click', soundEnabled);
                 }}
-                className={`min-h-[42px] px-2 py-2 rounded-[2px] text-[11px] font-mono uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                className={`min-h-[42px] px-1 py-1.5 rounded-[2px] text-[10px] font-mono uppercase tracking-wider flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors ${
                   active
                     ? 'bg-[#19191F] text-[#FAFAFA] border border-[#383844]'
                     : 'text-[#71717A] border border-transparent hover:text-[#FAFAFA]'
                 }`}
               >
                 <Icon className={`w-3.5 h-3.5 ${active ? 'text-[#DC2626]' : ''}`} />
-                <span>{tab.label}</span>
+                <span className="truncate max-w-full">{tab.label}</span>
               </button>
             );
           })}
@@ -611,8 +854,9 @@ export default function FocusMode({
             tasks={focusData.tasks}
             personalTasks={personalTasks}
             focusSessions={focusData.sessions}
+            focusAggregates={focusData.aggregates}
             todayStr={todayKey}
-            selectedTarget={focusData.selectedTarget}
+            selectedTarget={selectionResolution.displayTarget ?? focusData.selectedTarget}
             todayQuests={todayQuests}
             userGoals={goals}
             ambitions={ambitions}
@@ -632,6 +876,21 @@ export default function FocusMode({
             daily={dailyAnalytics}
             weekly={weeklyAnalytics}
             onOpenSettings={handleOpenSettings}
+            focusData={focusData}
+          />
+        )}
+
+        {mobileTab === 'activities' && (
+          <FocusActivityHistoryPanel
+            focusData={focusData}
+            personalTasks={personalTasks}
+            goals={goals}
+            ambitions={ambitions}
+            missions={missions}
+            quests={quests}
+            todayKey={todayKey}
+            firebaseUser={firebaseUser}
+            onMergeCloudSessions={handleMergeCloudSessions}
           />
         )}
 
@@ -639,6 +898,9 @@ export default function FocusMode({
           <FocusHistoryPanel
             sessions={focusData.sessions}
             todayKey={todayKey}
+            aggregates={focusData.aggregates}
+            firebaseUser={firebaseUser}
+            onMergeCloudSessions={handleMergeCloudSessions}
           />
         )}
 
@@ -651,7 +913,7 @@ export default function FocusMode({
         )}
       </div>
 
-      {/* Desktop Secondary Command Modules (Analytics / History / Settings) */}
+      {/* Desktop Secondary Command Modules (Analytics / Activity History / History / Settings) */}
       <div className="hidden lg:block space-y-4">
         <div
           role="tablist"
@@ -660,10 +922,11 @@ export default function FocusMode({
         >
           {(
             [
-              { id: 'analytics', label: 'Daily & Weekly Analytics', icon: BarChart3 },
+              { id: 'analytics', label: 'Analytics & Lifetime', icon: BarChart3 },
+              { id: 'activities', label: 'Activity History', icon: FolderKanban },
               {
                 id: 'history',
-                label: `Focus History (${focusData.sessions.length})`,
+                label: `Focus History (${totalSessionsCount})`,
                 icon: History
               },
               { id: 'settings', label: 'Timer, Break & Sound Settings', icon: Settings }
@@ -699,6 +962,21 @@ export default function FocusMode({
             daily={dailyAnalytics}
             weekly={weeklyAnalytics}
             onOpenSettings={handleOpenSettings}
+            focusData={focusData}
+          />
+        )}
+
+        {desktopTab === 'activities' && (
+          <FocusActivityHistoryPanel
+            focusData={focusData}
+            personalTasks={personalTasks}
+            goals={goals}
+            ambitions={ambitions}
+            missions={missions}
+            quests={quests}
+            todayKey={todayKey}
+            firebaseUser={firebaseUser}
+            onMergeCloudSessions={handleMergeCloudSessions}
           />
         )}
 
@@ -706,6 +984,9 @@ export default function FocusMode({
           <FocusHistoryPanel
             sessions={focusData.sessions}
             todayKey={todayKey}
+            aggregates={focusData.aggregates}
+            firebaseUser={firebaseUser}
+            onMergeCloudSessions={handleMergeCloudSessions}
           />
         )}
 
@@ -720,3 +1001,4 @@ export default function FocusMode({
     </div>
   );
 }
+

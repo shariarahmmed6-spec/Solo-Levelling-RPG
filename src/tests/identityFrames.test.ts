@@ -15,6 +15,7 @@ import {
   resolveEquippedFrame
 } from '../data/profileFramesData';
 import { IdentityFrame, IdentityFrameSize } from '../components/IdentityFrame';
+import { PremiumFrameSvg, PREMIUM_SVG_FRAME_IDS } from '../components/frames/PremiumFrameSvg';
 import { ProfileAvatar, DEFAULT_ARISE_AVATAR } from '../components/ProfileAvatar';
 import { ProfileFramesView } from '../components/vault/ProfileFramesView';
 import { FounderBanner } from '../components/vault/FounderBanner';
@@ -90,10 +91,12 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
     assert(resolveEquippedFrame(undefined, normalizedUnlocked) === 'frame_default', 'default equipped frame is frame_default');
   });
 
-  // Test 2 & 3: Equip Standard Operative & Graphite Vanguard + visually distinct rendering
-  run('2-3. All 10 frames render visually distinct SVG overlays around the real avatar', () => {
+  // Test 2 & 3: Equip Standard Operative & Graphite Vanguard + visually distinct rendering for all 19 frames
+  run('2-3. All 19 frames render visually distinct SVG overlays around the untouched real avatar', () => {
     const customPhoto = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     const seenMarkups = new Set<string>();
+
+    assert(ALL_PROFILE_FRAMES.length === 19, `Expected 19 total frames (10 original + 9 ultra-premium), got ${ALL_PROFILE_FRAMES.length}`);
 
     for (const frame of ALL_PROFILE_FRAMES) {
       const html = renderToStaticMarkup(
@@ -111,7 +114,7 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
       seenMarkups.add(html);
     }
 
-    assert(seenMarkups.size === 10, `Expected 10 distinct frame renderings, got ${seenMarkups.size}`);
+    assert(seenMarkups.size === 19, `Expected 19 distinct frame renderings, got ${seenMarkups.size}`);
   });
 
   // Test 4: Scaling cleanly across all avatar sizes xs -> 2xl without breaking avatar
@@ -371,7 +374,7 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
     const equippedCardMatches = html.match(/data-equipped="true"/g) || [];
     assert(equippedCardMatches.length === 1, `Exactly 1 frame card must be equipped, found ${equippedCardMatches.length}`);
     assert(html.includes('Unlocked Frames (3)'), 'Unlocked Frames count must show 3');
-    assert(html.includes('Locked Frames (7)'), 'Locked Frames count must show 7');
+    assert(html.includes('Locked Frames (16)'), 'Locked Frames count must show 16 (19 total - 3 unlocked)');
     assert(html.includes('Currently Equipped'), 'Live preview banner must reflect currently equipped frame');
     assert(html.includes('Founder Only'), 'Founder frame card must show Founder Only lock status');
   });
@@ -383,6 +386,111 @@ export async function runIdentityFramesTests(): Promise<{ passed: number; result
     const { normalizedUnlocked } = resolveAuthorizedFrames(fresh.character?.unlockedFrames, ctx);
     assert(normalizedUnlocked.length === 1 && normalizedUnlocked[0] === DEFAULT_FRAME_ID, 'Fresh account owns only Standard Operative');
     assert(getFrameById(fresh.character?.equippedFrame).id === DEFAULT_FRAME_ID, 'Fresh account equips Standard Operative');
+  });
+
+  // Test 18: All 9 new ultra-premium SVG frames render bespoke 3:4 portrait layered vectors and honor forceStatic pausing
+  run('18. All 9 new ultra-premium SVG frames render unique 3:4 layered SVGs with forceStatic pausing', () => {
+    const premiumFrames = ALL_PROFILE_FRAMES.filter((f) => f.premiumSvg);
+    assert(premiumFrames.length === 9, `Expected 9 ultra-premium frames, got ${premiumFrames.length}`);
+    assert(PREMIUM_SVG_FRAME_IDS.size === 9, `Expected PREMIUM_SVG_FRAME_IDS size 9, got ${PREMIUM_SVG_FRAME_IDS.size}`);
+
+    const seenSvgs = new Set<string>();
+    for (const frame of premiumFrames) {
+      const animatedHtml = renderToStaticMarkup(
+        React.createElement(PremiumFrameSvg, {
+          frameId: frame.id,
+          size: 'xl',
+          showcase: true
+        })
+      );
+      assert(animatedHtml.includes('viewBox="0 0 120 160"'), `${frame.id} must use exact 3:4 portrait viewBox 0 0 120 160`);
+      assert(animatedHtml.includes('<defs>'), `${frame.id} must define layered SVG gradients/filters`);
+      assert(!seenSvgs.has(animatedHtml), `${frame.id} produced duplicate SVG markup`);
+      seenSvgs.add(animatedHtml);
+
+      const staticHtml = renderToStaticMarkup(
+        React.createElement(PremiumFrameSvg, {
+          frameId: frame.id,
+          size: 'xl',
+          forceStatic: true
+        })
+      );
+      assert(staticHtml.includes('data-paused="true"'), `${frame.id} must pause animations when forceStatic is true`);
+    }
+    assert(seenSvgs.size === 9, 'All 9 ultra-premium frames rendered distinct layered SVGs');
+  });
+
+  // Test 19: New ultra-premium progression & lifetime economy gates (including 3 non-purchasable progression-only frames)
+  run('19. Ultra-premium frames enforce lifetime coin/relic/fragment gates and non-purchasable guards', () => {
+    const voidSov = getFrameCatalogItem('frame_void_sovereign')!;
+    const eclipse = getFrameCatalogItem('frame_eclipse_warden')!;
+    const eternalSov = getFrameCatalogItem('frame_eternal_sovereign')!;
+    const obsidianMonarch = getFrameCatalogItem('frame_obsidian_monarch')!;
+    const aurum = getFrameCatalogItem('frame_aurum_dominion')!;
+
+    // 3 progression-only frames must NOT be coin-purchasable
+    assert(!isFrameCoinPurchasable(voidSov), 'Void Sovereign must be progression-only (not purchasable)');
+    assert(!isFrameCoinPurchasable(eclipse), 'Eclipse Warden must be progression-only (not purchasable)');
+    assert(!isFrameCoinPurchasable(eternalSov), 'Eternal Sovereign must be progression-only (not purchasable)');
+
+    // Void Sovereign: 50 fragments + Lv 25
+    assert(!evaluateFrameProgression(voidSov, makeBaseCtx({ level: 25, discoveredFragments: 49 })).eligible, '49 fragments cannot unlock Void Sovereign');
+    assert(!evaluateFrameProgression(voidSov, makeBaseCtx({ level: 24, discoveredFragments: 50 })).eligible, 'Level 24 cannot unlock Void Sovereign');
+    assert(evaluateFrameProgression(voidSov, makeBaseCtx({ level: 25, discoveredFragments: 50 })).eligible, 'Lv 25 + 50 fragments unlocks Void Sovereign');
+
+    // Eclipse Warden: 60d streak + 15 achievements + 3 relics
+    assert(
+      !evaluateFrameProgression(
+        eclipse,
+        makeBaseCtx({ longestStreak: 60, unlockedAchievementsCount: 15, unlockedRelicsCount: 2 })
+      ).eligible,
+      '2 relics cannot unlock Eclipse Warden'
+    );
+    assert(
+      evaluateFrameProgression(
+        eclipse,
+        makeBaseCtx({ longestStreak: 60, unlockedAchievementsCount: 15, unlockedRelicsCount: 3 })
+      ).eligible,
+      '60d streak + 15 achievements + 3 relics unlocks Eclipse Warden'
+    );
+
+    // Eternal Sovereign: Lv 50 + 5 relics + 75 fragments + 100,000 lifetime coins
+    const eternalFail = evaluateFrameProgression(
+      eternalSov,
+      makeBaseCtx({ level: 50, unlockedRelicsCount: 5, discoveredFragments: 75, lifetimeCoinsEarned: 99999 })
+    );
+    assert(!eternalFail.eligible && (eternalFail.gates?.length || 0) === 4, 'Eternal Sovereign requires 100k lifetime coins and exposes 4 progress gates');
+    assert(
+      evaluateFrameProgression(
+        eternalSov,
+        makeBaseCtx({ level: 50, unlockedRelicsCount: 5, discoveredFragments: 75, lifetimeCoinsEarned: 100000 })
+      ).eligible,
+      'All 4 Eternal Sovereign gates met unlocks Eternal Sovereign'
+    );
+
+    // Coin-gated ultra-premium frames check lifetime coins + level + streak
+    assert(isFrameCoinPurchasable(obsidianMonarch) && obsidianMonarch.coinCost === 18000, 'Obsidian Monarch costs 18,000 CR');
+    assert(
+      !evaluateFramePurchaseEligibility(
+        obsidianMonarch,
+        makeBaseCtx({ level: 35, longestStreak: 45, lifetimeCoinsEarned: 20000 })
+      ).eligible,
+      'Obsidian Monarch blocks purchase below 35,000 lifetime coins'
+    );
+    assert(
+      evaluateFramePurchaseEligibility(
+        obsidianMonarch,
+        makeBaseCtx({ level: 35, longestStreak: 45, lifetimeCoinsEarned: 35000 })
+      ).eligible,
+      'Obsidian Monarch allows purchase when Lv 35 + 45d streak + 35,000 lifetime coins met'
+    );
+    assert(
+      evaluateFramePurchaseEligibility(
+        aurum,
+        makeBaseCtx({ level: 30, lifetimeCoinsEarned: 75000 })
+      ).eligible,
+      'Aurum Dominion allows purchase when Lv 30 + 75,000 lifetime coins met'
+    );
   });
 
   return { passed: results.length, results };

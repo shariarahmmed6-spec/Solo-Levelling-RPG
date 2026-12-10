@@ -390,8 +390,8 @@ export function buildAccomplishmentsTimeline(state: AppState): TimelineAccomplis
 
   // 9. Achieved Focus Command milestones (only when real focus sessions exist)
   const focusSessions = state.focusCommand?.sessions || [];
-  if (focusSessions.length > 0) {
-    const focusSummary = computeJourneyFocusSummary(focusSessions);
+  if (focusSessions.length > 0 || state.focusCommand?.aggregates) {
+    const focusSummary = computeJourneyFocusSummary(focusSessions, state.focusCommand?.aggregates);
     const latestFocusDate = focusSessions[0]?.date || '';
     focusSummary.milestones
       .filter((m) => m.achieved)

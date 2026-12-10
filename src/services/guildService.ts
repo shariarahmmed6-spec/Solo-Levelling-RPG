@@ -9,9 +9,14 @@ import {
   query,
   where,
   limit,
+  orderBy,
+  startAfter,
+  onSnapshot,
   runTransaction,
-  serverTimestamp,
-  increment
+  increment,
+  QueryDocumentSnapshot,
+  DocumentData,
+  Unsubscribe
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
@@ -22,6 +27,10 @@ import {
   GuildMission,
   GuildContribution,
   GuildRewardClaim,
+  GuildActivityEvent,
+  GuildActivityType,
+  GuildVaultLedgerEntry,
+  GuildEmblemConfig,
   ModerationReport,
   UserBlock,
   UserGuildIndex,
@@ -34,6 +43,19 @@ import {
   GuildMissionCategory
 } from '../types/guild';
 import { Character } from '../types';
+import {
+  MIN_GUILD_CREATE_LEVEL,
+  GUILD_REJOIN_COOLDOWN_MS,
+  getGuildTierInfo,
+  validateGuildName,
+  validateGuildTag,
+  validateGuildMotto,
+  containsProfanity,
+  checkGuildCreateRateLimit,
+  checkRejoinCooldown,
+  resolveGuildEmblemConfig,
+  getRoleDisplayLabel
+} from '../data/guildSystemData';
 
 // Helper to normalize guild name/code into a guaranteed non-empty valid Firestore document ID
 function toSafeRegistryId(prefix: string, raw: string): string {
@@ -47,6 +69,37 @@ function toSafeRegistryId(prefix: string, raw: string): string {
   return `${prefix}_u_${hex || 'empty'}`.slice(0, 120);
 }
 
+function makeActivityId(prefix: string): string {
+  return `act_${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+}
+
+// Non-fatal helper to record public-safe guild activity feed entries (never includes private user data)
+async function logGuildActivity(
+  guildId: string,
+  type: GuildActivityType,
+  actorUid: string,
+  actorName: string,
+  message: string,
+  meta?: Record<string, string | number>
+): Promise<void> {
+  try {
+    const id = makeActivityId(type);
+    const event: GuildActivityEvent = {
+      id,
+      guildId,
+      type,
+      actorUid,
+      actorName: actorName || 'Member',
+      message,
+      timestamp: new Date().toISOString(),
+      ...(meta ? { meta } : {})
+    };
+    await setDoc(doc(db, 'guilds', guildId, 'activity', id), event);
+  } catch (err) {
+    console.warn('[GuildService] Non-fatal activity log skipped:', err);
+  }
+}
+
 // Helper to calculate current ISO week string, e.g. "2026-W42"
 export function getCurrentWeekId(): string {
   const now = new Date();
@@ -58,7 +111,7 @@ export function getCurrentWeekId(): string {
   return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
-// Generate weekly raid mission templates
+// Generate weekly collective operation templates
 export function generateWeeklyMissionTemplate(
   guildId: string,
   weekId: string,
@@ -66,8 +119,8 @@ export function generateWeeklyMissionTemplate(
 ): Omit<GuildMission, 'id'> {
   const templates = [
     {
-      title: 'Dungeon Raid: Collective Focus Mastery',
-      description: 'Accumulate 60 deep work and study hours across all active guild hunters.',
+      title: 'Collective Focus Mastery',
+      description: 'Accumulate 60 verified deep-work and study hours across all active guild members.',
       category: 'focus' as const,
       target: 60,
       unit: 'Hours',
@@ -76,8 +129,8 @@ export function generateWeeklyMissionTemplate(
       rewardPersonalXp: 240
     },
     {
-      title: 'Monarch Gate: Physical Awakening Surge',
-      description: 'Complete 100 collective workout sessions and fitness routines.',
+      title: 'Physical Conditioning Surge',
+      description: 'Complete 100 collective workout sessions and physical training routines.',
       category: 'workout' as const,
       target: 100,
       unit: 'Sessions',
@@ -86,8 +139,8 @@ export function generateWeeklyMissionTemplate(
       rewardPersonalXp: 280
     },
     {
-      title: 'Shadow Extermination: Daily Quests Protocol',
-      description: 'Finish 150 verified daily quests across the entire faction.',
+      title: 'Daily Operations Sweep',
+      description: 'Finish 150 verified daily quests across the entire guild.',
       category: 'quests' as const,
       target: 150,
       unit: 'Quests',
@@ -96,7 +149,7 @@ export function generateWeeklyMissionTemplate(
       rewardPersonalXp: 340
     },
     {
-      title: 'Sanctuary Raid: Devotion & Reflection',
+      title: 'Sanctuary Devotion',
       description: 'Log 70 collective prayer, scripture, and mindfulness reflections.',
       category: 'faith' as const,
       target: 70,
@@ -106,8 +159,8 @@ export function generateWeeklyMissionTemplate(
       rewardPersonalXp: 260
     },
     {
-      title: 'Arsenal Protocol: Skill Capability Surge',
-      description: 'Complete 80 deliberate skill practice blocks and learning modules.',
+      title: 'Skill Capability Surge',
+      description: 'Complete 80 deliberate skill practice blocks and learning milestones.',
       category: 'skills' as const,
       target: 80,
       unit: 'Milestones',
@@ -122,7 +175,6 @@ export function generateWeeklyMissionTemplate(
     const found = templates.find((t) => t.category === preferredCategory);
     if (found) chosen = found;
   } else {
-    // Rotate based on week number
     const weekNum = parseInt(weekId.split('-W')[1] || '1', 10);
     chosen = templates[weekNum % templates.length];
   }
@@ -180,7 +232,7 @@ export async function getGuildById(guildId: string): Promise<Guild | null> {
 }
 
 /**
- * 3. Fetch public guilds for discovery
+ * 3. Fetch public guilds for discovery (backward-compatible)
  */
 export async function getPublicGuilds(searchTerm: string = ''): Promise<Guild[]> {
   const path = 'guilds';
@@ -201,8 +253,44 @@ export async function getPublicGuilds(searchTerm: string = ''): Promise<Guild[]>
       (g) =>
         g.name.toLowerCase().includes(term) ||
         g.code.toLowerCase().includes(term) ||
+        (g.motto && g.motto.toLowerCase().includes(term)) ||
         (g.description && g.description.toLowerCase().includes(term))
     );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+/**
+ * 3b. Paginated public guild discovery (avoids repeated full scans)
+ */
+export async function getPublicGuildsPage(options: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+} = {}): Promise<{
+  guilds: Guild[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}> {
+  const pageSize = Math.max(6, Math.min(options.pageSize || 12, 30));
+  const path = 'guilds';
+  try {
+    const constraints: any[] = [
+      where('visibility', '==', 'public'),
+      limit(pageSize + 1)
+    ];
+    if (options.cursor) {
+      constraints.splice(1, 0, startAfter(options.cursor));
+    }
+    const q = query(collection(db, 'guilds'), ...constraints);
+    const snap = await getDocs(q);
+    const docs = snap.docs;
+    const hasMore = docs.length > pageSize;
+    const slice = hasMore ? docs.slice(0, pageSize) : docs;
+    const guilds = slice.map((d) => d.data() as Guild);
+    const nextCursor = slice.length > 0 ? slice[slice.length - 1] : null;
+
+    return { guilds, nextCursor, hasMore };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -220,17 +308,123 @@ export async function getGuildMembers(guildId: string): Promise<GuildMember[]> {
       members.push(d.data() as GuildMember);
     });
 
-    // Sort by role hierarchy: owner -> officer -> member
     const roleWeight: Record<GuildRole, number> = { owner: 3, officer: 2, member: 1 };
-    return members.sort((a, b) => (roleWeight[b.role] || 0) - (roleWeight[a.role] || 0));
+    return members.sort((a, b) => {
+      const rw = (roleWeight[b.role] || 0) - (roleWeight[a.role] || 0);
+      if (rw !== 0) return rw;
+      return (b.totalContributions || 0) - (a.totalContributions || 0);
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
 /**
- * 5. Create a new guild
+ * Real-time listeners for active guild state (cleaned up by callers on unmount)
  */
+export function subscribeToGuild(
+  guildId: string,
+  onData: (guild: Guild | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'guilds', guildId),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as Guild) : null);
+    },
+    (err) => {
+      console.warn('[GuildService] subscribeToGuild error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeToGuildMembers(
+  guildId: string,
+  onData: (members: GuildMember[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'guilds', guildId, 'members'),
+    (snap) => {
+      const roleWeight: Record<GuildRole, number> = { owner: 3, officer: 2, member: 1 };
+      const members = snap.docs
+        .map((d) => d.data() as GuildMember)
+        .sort((a, b) => {
+          const rw = (roleWeight[b.role] || 0) - (roleWeight[a.role] || 0);
+          if (rw !== 0) return rw;
+          return (b.totalContributions || 0) - (a.totalContributions || 0);
+        });
+      onData(members);
+    },
+    (err) => {
+      console.warn('[GuildService] subscribeToGuildMembers error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeToActiveGuildMission(
+  guildId: string,
+  missionId: string,
+  onData: (mission: GuildMission | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'guilds', guildId, 'missions', missionId),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as GuildMission) : null);
+    },
+    (err) => {
+      console.warn('[GuildService] subscribeToActiveGuildMission error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeToGuildActivity(
+  guildId: string,
+  onData: (events: GuildActivityEvent[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'guilds', guildId, 'activity'),
+    orderBy('timestamp', 'desc'),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const events = snap.docs.map((d) => d.data() as GuildActivityEvent);
+      onData(events);
+    },
+    (err) => {
+      console.warn('[GuildService] subscribeToGuildActivity error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeToGuildJoinRequests(
+  guildId: string,
+  onData: (requests: GuildJoinRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'guilds', guildId, 'join_requests'),
+    (snap) => {
+      const pending = snap.docs
+        .map((d) => d.data() as GuildJoinRequest)
+        .filter((r) => r.status === 'pending');
+      onData(pending);
+    },
+    (err) => {
+      console.warn('[GuildService] subscribeToGuildJoinRequests error:', err);
+      onError?.(err);
+    }
+  );
+}
+
 /**
  * 5. Create a new guild
  */
@@ -240,9 +434,11 @@ export async function createGuild(
   data: {
     name: string;
     code: string;
+    motto?: string;
     description: string;
     emblem: GuildEmblem;
     color: GuildColor;
+    emblemConfig?: GuildEmblemConfig;
     visibility: GuildVisibility;
     joinPolicy: GuildJoinPolicy;
     focus?: GuildFocus;
@@ -251,22 +447,39 @@ export async function createGuild(
   }
 ): Promise<Guild> {
   if (!user || !user.uid) {
-    throw new Error('Authentication required. Connect your Hunter Google Identity to establish a faction.');
+    throw new Error('Authentication required. Sign in with Google to create a guild.');
   }
 
-  const cleanName = data.name.trim();
-  if (cleanName.length < 3 || cleanName.length > 30) {
-    throw new Error('Guild name must be between 3 and 30 characters.');
+  if ((character.level || 1) < MIN_GUILD_CREATE_LEVEL) {
+    throw new Error(
+      `Level ${MIN_GUILD_CREATE_LEVEL} is required to found a guild. Complete daily quests to advance from Level ${character.level || 1}.`
+    );
   }
 
-  const cleanCode = data.code.toUpperCase().trim().replace(/[^A-Z0-9-]/g, '');
-  if (cleanCode.length < 3 || cleanCode.length > 8) {
-    throw new Error('Guild short code must be between 3 and 8 alphanumeric characters.');
+  const nameCheck = validateGuildName(data.name);
+  if (!nameCheck.valid) {
+    throw new Error(nameCheck.error);
   }
+  const cleanName = nameCheck.clean;
+
+  const tagCheck = validateGuildTag(data.code, { strictNew: true });
+  if (!tagCheck.valid) {
+    throw new Error(tagCheck.error);
+  }
+  const cleanCode = tagCheck.clean;
+
+  const mottoCheck = validateGuildMotto(data.motto || '');
+  if (!mottoCheck.valid) {
+    throw new Error(mottoCheck.error);
+  }
+  const cleanMotto = mottoCheck.clean;
 
   const cleanDesc = data.description.trim();
-  if (cleanDesc.length < 5) {
-    throw new Error('Please provide a brief guild description (at least 5 characters).');
+  if (cleanDesc.length < 5 || cleanDesc.length > 250) {
+    throw new Error('Please provide a guild description between 5 and 250 characters.');
+  }
+  if (containsProfanity(cleanDesc)) {
+    throw new Error('Guild description contains restricted language.');
   }
 
   const normalizedName = toSafeRegistryId('n', cleanName);
@@ -276,17 +489,30 @@ export async function createGuild(
   const now = new Date().toISOString();
   const weekId = getCurrentWeekId();
   const initialMissionId = `mission_${guildId}_${weekId}`;
+  const resolvedEmblem = resolveGuildEmblemConfig({
+    emblem: data.emblem,
+    color: data.color,
+    emblemConfig: data.emblemConfig
+  });
+
+  const initialMission: GuildMission = {
+    id: initialMissionId,
+    ...generateWeeklyMissionTemplate(guildId, weekId, data.weeklyMissionPreference)
+  };
 
   const newGuild: Guild = {
     id: guildId,
     name: cleanName,
     code: cleanCode,
     codeLower: cleanCode.toLowerCase(),
+    motto: cleanMotto,
     description: cleanDesc,
-    emblem: data.emblem,
+    emblem: resolvedEmblem.icon,
     color: data.color,
+    emblemConfig: resolvedEmblem,
+    bannerStyle: 'slate',
     visibility: data.visibility,
-    joinPolicy: data.joinPolicy,
+    joinPolicy: data.visibility === 'private' ? 'request' : data.joinPolicy,
     focus: data.focus || 'General Growth',
     weeklyMissionPreference: data.weeklyMissionPreference || 'focus',
     ownerId: user.uid,
@@ -296,7 +522,13 @@ export async function createGuild(
     level: 1,
     xp: 0,
     createdAt: now,
-    activeMissionId: initialMissionId
+    activeMissionId: initialMissionId,
+    activeMissionTitle: initialMission.title,
+    activeMissionProgress: 0,
+    activeMissionTarget: initialMission.target,
+    activeMissionUnit: initialMission.unit,
+    activeMissionEndDate: initialMission.endDate,
+    lastActivityAt: now
   };
 
   const founderMember: GuildMember = {
@@ -309,20 +541,10 @@ export async function createGuild(
     avatar: character.avatar || '',
     equippedFrame: character.equippedFrame || 'frame_default',
     joinedAt: now,
-    totalContributions: 0
-  };
-
-  const userIndex: UserGuildIndex = {
-    userId: user.uid,
-    guildId,
-    guildName: newGuild.name,
-    role: 'owner',
-    joinedAt: now
-  };
-
-  const initialMission: GuildMission = {
-    id: initialMissionId,
-    ...generateWeeklyMissionTemplate(guildId, weekId, data.weeklyMissionPreference)
+    lastActiveAt: now,
+    totalContributions: 0,
+    weeklyContributions: 0,
+    weeklyWeekId: weekId
   };
 
   const guildRef = doc(db, 'guilds', guildId);
@@ -331,26 +553,37 @@ export async function createGuild(
   const missionRef = doc(db, 'guilds', guildId, 'missions', initialMissionId);
   const nameRef = doc(db, 'guild_names', normalizedName);
   const codeRef = doc(db, 'guild_codes', normalizedCode);
+  const initActId = makeActivityId('created');
+  const activityRef = doc(db, 'guilds', guildId, 'activity', initActId);
 
   try {
     return await runTransaction(db, async (tx) => {
-      // Phase A: ALL reads must occur before any writes in a Firestore transaction
+      // Phase A: ALL reads first
       const nameSnap = await tx.get(nameRef);
       if (nameSnap.exists()) {
-        throw new Error(`A faction named "${cleanName}" already exists. Please choose a unique name.`);
+        throw new Error(`A guild named "${cleanName}" already exists. Choose a unique name.`);
       }
 
       const codeSnap = await tx.get(codeRef);
       if (codeSnap.exists()) {
-        throw new Error(`Faction short code "${cleanCode}" is already registered. Please choose another code.`);
+        throw new Error(`Guild tag "[${cleanCode}]" is already taken. Choose another tag.`);
       }
 
       const existingIndexSnap = await tx.get(userIndexRef);
       let oldGuildToRetire: { id: string; guild: Guild } | null = null;
       let oldGuildToLeaveId: string | null = null;
+      let preservedCooldowns: Record<string, string> = {};
 
       if (existingIndexSnap.exists()) {
         const existingIndex = existingIndexSnap.data() as UserGuildIndex;
+        preservedCooldowns = existingIndex.leftGuildCooldowns || {};
+
+        // Enforce creation cooldown unless replacing a solo guild
+        const rateLimit = checkGuildCreateRateLimit(existingIndex.lastCreatedGuildAt);
+        if (!rateLimit.allowed) {
+          throw new Error(rateLimit.message || 'Guild creation cooldown active.');
+        }
+
         if (existingIndex.guildId) {
           const oldGuildRef = doc(db, 'guilds', existingIndex.guildId);
           const oldGuildSnap = await tx.get(oldGuildRef);
@@ -359,7 +592,7 @@ export async function createGuild(
             if (existingIndex.role === 'owner' || oldGuild.ownerId === user.uid) {
               if (oldGuild.memberCount > 1) {
                 throw new Error(
-                  `You currently lead "${oldGuild.name}" with ${oldGuild.memberCount} members. You must transfer leadership or disband it before founding a new faction.`
+                  `You currently lead "${oldGuild.name}" with ${oldGuild.memberCount} members. Transfer leadership or disband it before founding a new guild.`
                 );
               }
               oldGuildToRetire = { id: existingIndex.guildId, guild: oldGuild };
@@ -370,7 +603,27 @@ export async function createGuild(
         }
       }
 
-      // Phase B: Atomic writes - all or nothing
+      const userIndex: UserGuildIndex = {
+        userId: user.uid,
+        guildId,
+        guildName: newGuild.name,
+        role: 'owner',
+        joinedAt: now,
+        lastCreatedGuildAt: now,
+        leftGuildCooldowns: preservedCooldowns
+      };
+
+      const initialActivity: GuildActivityEvent = {
+        id: initActId,
+        guildId,
+        type: 'created',
+        actorUid: user.uid,
+        actorName: founderMember.displayName,
+        message: `${founderMember.displayName} established ${cleanName} [${cleanCode}].`,
+        timestamp: now
+      };
+
+      // Phase B: Atomic writes
       if (oldGuildToRetire) {
         const oldG = oldGuildToRetire.guild;
         tx.delete(doc(db, 'guilds', oldGuildToRetire.id));
@@ -388,6 +641,7 @@ export async function createGuild(
       tx.set(memberRef, founderMember);
       tx.set(userIndexRef, userIndex);
       tx.set(missionRef, initialMission);
+      tx.set(activityRef, initialActivity);
 
       return newGuild;
     });
@@ -418,14 +672,28 @@ export async function joinOrRequestGuild(
   const requestRef = doc(db, 'guilds', guildId, 'join_requests', user.uid);
   const indexRef = doc(db, 'user_guild_indexes', user.uid);
   const now = new Date().toISOString();
+  const weekId = getCurrentWeekId();
 
   try {
-    return await runTransaction(db, async (tx) => {
+    const result = await runTransaction(db, async (tx) => {
       const gSnap = await tx.get(guildRef);
       if (!gSnap.exists()) {
         throw new Error('Guild does not exist.');
       }
       const guild = gSnap.data() as Guild;
+
+      const userIndexSnap = await tx.get(indexRef);
+      let prevIndex: UserGuildIndex | null = null;
+      if (userIndexSnap.exists()) {
+        prevIndex = userIndexSnap.data() as UserGuildIndex;
+        if (prevIndex.guildId && prevIndex.guildId !== guildId) {
+          throw new Error('Leave your current guild before joining another.');
+        }
+        const cooldown = checkRejoinCooldown(prevIndex.leftGuildCooldowns, guildId);
+        if (!cooldown.allowed) {
+          throw new Error(cooldown.message || 'Rejoin cooldown active.');
+        }
+      }
 
       if (guild.memberCount >= guild.maxMembers) {
         throw new Error('This guild has reached its maximum member capacity.');
@@ -436,11 +704,11 @@ export async function joinOrRequestGuild(
         throw new Error('You are already a member of this guild.');
       }
 
-      if (guild.joinPolicy === 'request') {
+      if (guild.joinPolicy === 'request' || guild.visibility === 'private') {
         const reqData: GuildJoinRequest = {
           userId: user.uid,
           guildId,
-          displayName: character.name || user.displayName || 'Hunter',
+          displayName: character.name || user.displayName || 'Member',
           rank: character.rank || 'Rank E',
           level: character.level || 1,
           avatar: character.avatar || '',
@@ -449,21 +717,23 @@ export async function joinOrRequestGuild(
           status: 'pending'
         };
         tx.set(requestRef, reqData);
-        return { status: 'requested', guild };
+        return { status: 'requested' as const, guild };
       }
 
-      // Open policy: Immediate atomic join
       const newMember: GuildMember = {
         userId: user.uid,
         guildId,
         role: 'member',
-        displayName: character.name || user.displayName || 'Hunter',
+        displayName: character.name || user.displayName || 'Member',
         rank: character.rank || 'Rank E',
         level: character.level || 1,
         avatar: character.avatar || '',
         equippedFrame: character.equippedFrame || 'frame_default',
         joinedAt: now,
-        totalContributions: 0
+        lastActiveAt: now,
+        totalContributions: 0,
+        weeklyContributions: 0,
+        weeklyWeekId: weekId
       };
 
       const userIndex: UserGuildIndex = {
@@ -471,16 +741,29 @@ export async function joinOrRequestGuild(
         guildId,
         guildName: guild.name,
         role: 'member',
-        joinedAt: now
+        joinedAt: now,
+        lastCreatedGuildAt: prevIndex?.lastCreatedGuildAt || null,
+        leftGuildCooldowns: prevIndex?.leftGuildCooldowns || {}
       };
 
       tx.set(memberRef, newMember);
       tx.set(indexRef, userIndex);
-      tx.update(guildRef, { memberCount: increment(1) });
+      tx.update(guildRef, { memberCount: increment(1), lastActivityAt: now });
 
-      return { status: 'joined', guild: { ...guild, memberCount: guild.memberCount + 1 } };
+      return { status: 'joined' as const, guild: { ...guild, memberCount: guild.memberCount + 1 } };
     });
-  } catch (err) {
+
+    if (result.status === 'joined') {
+      const displayName = character.name || user.displayName || 'Member';
+      await logGuildActivity(guildId, 'joined', user.uid, displayName, `${displayName} joined the guild.`);
+    }
+
+    return result;
+  } catch (err: any) {
+    const msg = err?.message || '';
+    if (msg && !msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('network')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}`);
   }
 }
@@ -511,13 +794,16 @@ export async function getGuildJoinRequests(guildId: string): Promise<GuildJoinRe
 export async function respondToJoinRequest(
   guildId: string,
   request: GuildJoinRequest,
-  accept: boolean
+  accept: boolean,
+  actorUid?: string,
+  actorName?: string
 ): Promise<void> {
   const guildRef = doc(db, 'guilds', guildId);
   const reqRef = doc(db, 'guilds', guildId, 'join_requests', request.userId);
   const memberRef = doc(db, 'guilds', guildId, 'members', request.userId);
   const indexRef = doc(db, 'user_guild_indexes', request.userId);
   const now = new Date().toISOString();
+  const weekId = getCurrentWeekId();
 
   try {
     await runTransaction(db, async (tx) => {
@@ -540,7 +826,10 @@ export async function respondToJoinRequest(
           avatar: request.avatar,
           equippedFrame: request.equippedFrame || 'frame_default',
           joinedAt: now,
-          totalContributions: 0
+          lastActiveAt: now,
+          totalContributions: 0,
+          weeklyContributions: 0,
+          weeklyWeekId: weekId
         };
 
         const indexData: UserGuildIndex = {
@@ -552,12 +841,22 @@ export async function respondToJoinRequest(
         };
 
         tx.set(memberRef, newMember);
-        tx.set(indexRef, indexData);
-        tx.update(guildRef, { memberCount: increment(1) });
+        tx.set(indexRef, indexData, { merge: true });
+        tx.update(guildRef, { memberCount: increment(1), lastActivityAt: now });
       }
 
       tx.delete(reqRef);
     });
+
+    if (accept && actorUid) {
+      await logGuildActivity(
+        guildId,
+        'joined',
+        actorUid,
+        actorName || 'Officer',
+        `${request.displayName} was admitted to the guild.`
+      );
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}/join_requests/${request.userId}`);
   }
@@ -576,12 +875,18 @@ export async function cancelJoinRequest(guildId: string, userId: string): Promis
 }
 
 /**
- * 10. Leave a guild (or disband if sole owner)
+ * 10. Leave a guild (or disband if sole owner) with 24h rejoin cooldown
  */
 export async function leaveGuild(guildId: string, userId: string): Promise<void> {
   const guildRef = doc(db, 'guilds', guildId);
   const memberRef = doc(db, 'guilds', guildId, 'members', userId);
   const indexRef = doc(db, 'user_guild_indexes', userId);
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const cooldownUntil = new Date(nowMs + GUILD_REJOIN_COOLDOWN_MS).toISOString();
+
+  let departedName = 'Member';
+  let wasDisbanded = false;
 
   try {
     await runTransaction(db, async (tx) => {
@@ -592,23 +897,49 @@ export async function leaveGuild(guildId: string, userId: string): Promise<void>
       const memSnap = await tx.get(memberRef);
       if (!memSnap.exists()) return;
       const member = memSnap.data() as GuildMember;
+      departedName = member.displayName || 'Member';
+
+      const idxSnap = await tx.get(indexRef);
+      const prevIdx = idxSnap.exists() ? (idxSnap.data() as UserGuildIndex) : null;
+      const nextCooldowns: Record<string, string> = {
+        ...(prevIdx?.leftGuildCooldowns || {}),
+        [guildId]: cooldownUntil
+      };
 
       if (member.role === 'owner') {
         if (guild.memberCount > 1) {
-          throw new Error('As the Guild Master, you must transfer ownership to an officer before leaving.');
+          throw new Error('As the Guild Founder, transfer leadership to another member before leaving.');
         }
-        // Sole member: Disband guild entirely and release name/code reservations
+        wasDisbanded = true;
         tx.delete(guildRef);
         tx.delete(doc(db, 'guild_names', toSafeRegistryId('n', guild.name)));
         tx.delete(doc(db, 'guild_codes', toSafeRegistryId('c', guild.code)));
       } else {
-        tx.update(guildRef, { memberCount: increment(-1) });
+        tx.update(guildRef, { memberCount: increment(-1), lastActivityAt: now });
       }
 
       tx.delete(memberRef);
-      tx.delete(indexRef);
+      // Preserve cooldowns & creation rate limit timestamp instead of wiping index document
+      tx.set(indexRef, {
+        userId,
+        guildId: null,
+        guildName: null,
+        role: null,
+        joinedAt: null,
+        lastCreatedGuildAt: prevIdx?.lastCreatedGuildAt || null,
+        leftGuildCooldowns: nextCooldowns
+      });
     });
-  } catch (err) {
+
+    if (!wasDisbanded) {
+      // Member document is already deleted so logGuildActivity is skipped if non-member; that's intentional & secure
+      void departedName;
+    }
+  } catch (err: any) {
+    const msg = err?.message || '';
+    if (msg && !msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('network')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}/members/${userId}`);
   }
 }
@@ -631,7 +962,17 @@ export async function disbandGuild(guild: Guild, _ownerId: string): Promise<void
 
       for (const mDoc of membersSnap.docs) {
         tx.delete(doc(db, 'guilds', guild.id, 'members', mDoc.id));
-        tx.delete(doc(db, 'user_guild_indexes', mDoc.id));
+        tx.set(
+          doc(db, 'user_guild_indexes', mDoc.id),
+          {
+            userId: mDoc.id,
+            guildId: null,
+            guildName: null,
+            role: null,
+            joinedAt: null
+          },
+          { merge: true }
+        );
       }
     });
   } catch (err) {
@@ -646,22 +987,34 @@ export async function updateGuildSettings(
   currentGuild: Guild,
   updates: {
     name: string;
+    motto?: string;
     description: string;
     emblem: GuildEmblem;
     color: GuildColor;
+    emblemConfig?: GuildEmblemConfig;
     visibility: GuildVisibility;
     joinPolicy: GuildJoinPolicy;
     focus: GuildFocus;
     maxMembers: number;
   }
 ): Promise<Guild> {
-  const cleanName = updates.name.trim();
-  if (cleanName.length < 3 || cleanName.length > 30) {
-    throw new Error('Guild name must be between 3 and 30 characters.');
+  const nameCheck = validateGuildName(updates.name);
+  if (!nameCheck.valid) {
+    throw new Error(nameCheck.error);
   }
+  const cleanName = nameCheck.clean;
+
+  const mottoCheck = validateGuildMotto(updates.motto ?? currentGuild.motto ?? '');
+  if (!mottoCheck.valid) {
+    throw new Error(mottoCheck.error);
+  }
+
   const cleanDesc = updates.description.trim();
-  if (cleanDesc.length < 5) {
-    throw new Error('Description must be at least 5 characters.');
+  if (cleanDesc.length < 5 || cleanDesc.length > 250) {
+    throw new Error('Description must be between 5 and 250 characters.');
+  }
+  if (containsProfanity(cleanDesc)) {
+    throw new Error('Description contains restricted language.');
   }
   if (updates.maxMembers < currentGuild.memberCount) {
     throw new Error(`Capacity cannot be reduced below current member count (${currentGuild.memberCount}).`);
@@ -673,12 +1026,18 @@ export async function updateGuildSettings(
   const nameChanged = oldNameKey !== newNameKey;
   const now = new Date().toISOString();
 
+  const resolvedEmblem = resolveGuildEmblemConfig({
+    emblem: updates.emblem,
+    color: updates.color,
+    emblemConfig: updates.emblemConfig || currentGuild.emblemConfig
+  });
+
   try {
     return await runTransaction(db, async (tx) => {
       if (nameChanged) {
         const newNameSnap = await tx.get(doc(db, 'guild_names', newNameKey));
         if (newNameSnap.exists()) {
-          throw new Error(`A faction named "${cleanName}" already exists.`);
+          throw new Error(`A guild named "${cleanName}" already exists.`);
         }
         tx.delete(doc(db, 'guild_names', oldNameKey));
         tx.set(doc(db, 'guild_names', newNameKey), {
@@ -691,13 +1050,16 @@ export async function updateGuildSettings(
 
       const patch = {
         name: cleanName,
+        motto: mottoCheck.clean,
         description: cleanDesc,
-        emblem: updates.emblem,
+        emblem: resolvedEmblem.icon,
         color: updates.color,
+        emblemConfig: resolvedEmblem,
         visibility: updates.visibility,
-        joinPolicy: updates.joinPolicy,
+        joinPolicy: updates.visibility === 'private' ? ('request' as GuildJoinPolicy) : updates.joinPolicy,
         focus: updates.focus,
-        maxMembers: updates.maxMembers
+        maxMembers: updates.maxMembers,
+        lastActivityAt: now
       };
 
       tx.update(guildRef, patch);
@@ -718,12 +1080,15 @@ export async function updateGuildSettings(
 export async function configureWeeklyGuildMission(
   guildId: string,
   category: 'focus' | 'workout' | 'quests' | 'faith' | 'skills',
-  customTarget?: number
+  customTarget?: number,
+  actorUid?: string,
+  actorName?: string
 ): Promise<GuildMission> {
   const weekId = getCurrentWeekId();
   const missionDocId = `mission_${guildId}_${weekId}`;
   const missionRef = doc(db, 'guilds', guildId, 'missions', missionDocId);
   const guildRef = doc(db, 'guilds', guildId);
+  const now = new Date().toISOString();
 
   const template = generateWeeklyMissionTemplate(guildId, weekId, category);
   const safeTarget =
@@ -732,7 +1097,7 @@ export async function configureWeeklyGuildMission(
       : template.target;
 
   try {
-    return await runTransaction(db, async (tx) => {
+    const mission = await runTransaction(db, async (tx) => {
       const mSnap = await tx.get(missionRef);
       if (mSnap.exists()) {
         const existing = mSnap.data() as GuildMission;
@@ -754,6 +1119,14 @@ export async function configureWeeklyGuildMission(
           unit: updatedMission.unit,
           target: updatedMission.target
         });
+        tx.update(guildRef, {
+          activeMissionId: missionDocId,
+          activeMissionTitle: updatedMission.title,
+          activeMissionTarget: updatedMission.target,
+          activeMissionUnit: updatedMission.unit,
+          activeMissionEndDate: updatedMission.endDate,
+          lastActivityAt: now
+        });
         return updatedMission;
       } else {
         const newMission: GuildMission = {
@@ -762,22 +1135,45 @@ export async function configureWeeklyGuildMission(
           target: safeTarget
         };
         tx.set(missionRef, newMission);
-        tx.update(guildRef, { activeMissionId: missionDocId });
+        tx.update(guildRef, {
+          activeMissionId: missionDocId,
+          activeMissionTitle: newMission.title,
+          activeMissionProgress: 0,
+          activeMissionTarget: newMission.target,
+          activeMissionUnit: newMission.unit,
+          activeMissionEndDate: newMission.endDate,
+          lastActivityAt: now
+        });
         return newMission;
       }
     });
+
+    if (actorUid) {
+      await logGuildActivity(
+        guildId,
+        'mission_launched',
+        actorUid,
+        actorName || 'Officer',
+        `Weekly operation configured: ${mission.title} (${mission.target} ${mission.unit}).`
+      );
+    }
+
+    return mission;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}/missions/${missionDocId}`);
   }
 }
 
 /**
- * 11. Promote, demote, or transfer ownership
+ * 11. Promote or demote member
  */
 export async function updateMemberRole(
   guildId: string,
   targetUserId: string,
-  newRole: GuildRole
+  newRole: GuildRole,
+  actorUid?: string,
+  actorName?: string,
+  targetName?: string
 ): Promise<void> {
   const path = `guilds/${guildId}/members/${targetUserId}`;
   try {
@@ -787,6 +1183,16 @@ export async function updateMemberRole(
     await updateDoc(doc(db, 'user_guild_indexes', targetUserId), {
       role: newRole
     });
+
+    if (actorUid) {
+      await logGuildActivity(
+        guildId,
+        'role_changed',
+        actorUid,
+        actorName || 'Founder',
+        `${targetName || 'A member'} is now ${getRoleDisplayLabel(newRole)}.`
+      );
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -809,12 +1215,24 @@ export async function transferGuildOwnership(
 
   try {
     await runTransaction(db, async (tx) => {
-      tx.update(guildRef, { ownerId: newOwnerId, ownerName: newOwnerName });
+      tx.update(guildRef, {
+        ownerId: newOwnerId,
+        ownerName: newOwnerName,
+        lastActivityAt: new Date().toISOString()
+      });
       tx.update(currentOwnerMemberRef, { role: 'officer' });
       tx.update(newOwnerMemberRef, { role: 'owner' });
       tx.update(currentOwnerIndexRef, { role: 'officer' });
       tx.update(newOwnerIndexRef, { role: 'owner' });
     });
+
+    await logGuildActivity(
+      guildId,
+      'role_changed',
+      currentOwnerId,
+      newOwnerName,
+      `Leadership transferred to ${newOwnerName} (Founder).`
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}`);
   }
@@ -827,12 +1245,23 @@ export async function kickMember(guildId: string, targetUserId: string): Promise
   const guildRef = doc(db, 'guilds', guildId);
   const memberRef = doc(db, 'guilds', guildId, 'members', targetUserId);
   const indexRef = doc(db, 'user_guild_indexes', targetUserId);
+  const now = new Date().toISOString();
 
   try {
     await runTransaction(db, async (tx) => {
       tx.delete(memberRef);
-      tx.delete(indexRef);
-      tx.update(guildRef, { memberCount: increment(-1) });
+      tx.set(
+        indexRef,
+        {
+          userId: targetUserId,
+          guildId: null,
+          guildName: null,
+          role: null,
+          joinedAt: null
+        },
+        { merge: true }
+      );
+      tx.update(guildRef, { memberCount: increment(-1), lastActivityAt: now });
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}/members/${targetUserId}`);
@@ -847,9 +1276,11 @@ export async function createGuildInvitation(
   guildName: string,
   createdBy: string,
   maxUses: number = 5,
-  expiresInDays: number = 7
+  expiresInDays: number = 7,
+  maxMembers: number = 25
 ): Promise<GuildInvitation> {
-  const code = `${guildName.slice(0, 3).toUpperCase().replace(/[^A-Z]/g, 'ARI')}-${Math.random()
+  const prefix = guildName.slice(0, 3).toUpperCase().replace(/[^A-Z]/g, '') || 'ARI';
+  const code = `${prefix.padEnd(3, 'X')}-${Math.random()
     .toString(36)
     .substring(2, 6)
     .toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
@@ -864,15 +1295,15 @@ export async function createGuildInvitation(
     createdBy,
     createdAt: now.toISOString(),
     expiresAt,
-    maxUses,
+    maxUses: Math.max(1, Math.min(maxUses, 50)),
     usedCount: 0,
+    maxMembers,
     status: 'active'
   };
 
   const path = `guilds/${guildId}/invitations/${code}`;
   try {
     await setDoc(doc(db, 'guilds', guildId, 'invitations', code), invite);
-    // Write fast global invitation index
     await setDoc(doc(db, 'guild_invites', code), invite);
     return invite;
   } catch (err) {
@@ -881,7 +1312,7 @@ export async function createGuildInvitation(
 }
 
 /**
- * 15. Fetch active invitations for a guild
+ * 15. Fetch active invitations for a guild (Officers/Owner only)
  */
 export async function getGuildInvitations(guildId: string): Promise<GuildInvitation[]> {
   const path = `guilds/${guildId}/invitations`;
@@ -891,7 +1322,7 @@ export async function getGuildInvitations(guildId: string): Promise<GuildInvitat
     snap.forEach((d) => {
       list.push(d.data() as GuildInvitation);
     });
-    return list;
+    return list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -909,7 +1340,7 @@ export async function revokeGuildInvitation(guildId: string, code: string): Prom
     try {
       await updateDoc(doc(db, 'guild_invites', code), { status: 'revoked' });
     } catch {
-      // Ignore index sync issue if document was not found
+      // Non-fatal if global index already pruned
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -918,6 +1349,8 @@ export async function revokeGuildInvitation(guildId: string, code: string): Prom
 
 /**
  * 17. Redeem a private invitation code to join
+ * Security-hardened: NEVER reads private guilds/{guildId} prior to joining;
+ * verifies against guild_invites/{cleanCode} and proves invite authorization in Firestore rules.
  */
 export async function redeemGuildInvitation(
   inviteCode: string,
@@ -925,117 +1358,122 @@ export async function redeemGuildInvitation(
   character: Character
 ): Promise<Guild> {
   const cleanCode = inviteCode.trim().toUpperCase();
+  if (!cleanCode) {
+    throw new Error('Enter a valid invitation token.');
+  }
+
   try {
-    // 1. Direct O(1) index lookup
-    let foundGuildId: string | null = null;
-    let foundInvite: GuildInvitation | null = null;
-
-    const indexSnap = await getDoc(doc(db, 'guild_invites', cleanCode));
-    if (indexSnap.exists()) {
-      foundInvite = indexSnap.data() as GuildInvitation;
-      foundGuildId = foundInvite.guildId;
-    } else {
-      // Fallback: search public guilds with visibility query (never scan without filter)
-      const publicSnap = await getDocs(
-        query(collection(db, 'guilds'), where('visibility', '==', 'public'), limit(40))
-      );
-      for (const gDoc of publicSnap.docs) {
-        const invSnap = await getDoc(doc(db, 'guilds', gDoc.id, 'invitations', cleanCode));
-        if (invSnap.exists()) {
-          foundGuildId = gDoc.id;
-          foundInvite = invSnap.data() as GuildInvitation;
-          break;
-        }
-      }
-    }
-
-    if (!foundGuildId || !foundInvite) {
+    const inviteIndexRef = doc(db, 'guild_invites', cleanCode);
+    const indexSnap = await getDoc(inviteIndexRef);
+    if (!indexSnap.exists()) {
       throw new Error('Invalid invitation code. Check spelling or request a new invite.');
     }
 
+    const foundInvite = indexSnap.data() as GuildInvitation;
+    const foundGuildId = foundInvite.guildId;
+
     if (foundInvite.status !== 'active') {
-      throw new Error('This invitation has been revoked or expired.');
+      throw new Error('This invitation has been revoked or exhausted.');
     }
-
     if (new Date(foundInvite.expiresAt) < new Date()) {
-      throw new Error('This invitation has expired.');
+      throw new Error('This invitation token has expired.');
     }
-
     if (foundInvite.usedCount >= foundInvite.maxUses) {
-      throw new Error('This invitation has reached its maximum usage limit.');
+      throw new Error('This invitation token has reached its maximum usage limit.');
     }
 
     const guildRef = doc(db, 'guilds', foundGuildId);
     const inviteRef = doc(db, 'guilds', foundGuildId, 'invitations', cleanCode);
-    const inviteIndexRef = doc(db, 'guild_invites', cleanCode);
     const memberRef = doc(db, 'guilds', foundGuildId, 'members', user.uid);
-    const indexRef = doc(db, 'user_guild_indexes', user.uid);
+    const userIndexRef = doc(db, 'user_guild_indexes', user.uid);
     const now = new Date().toISOString();
+    const weekId = getCurrentWeekId();
 
-    return await runTransaction(db, async (tx) => {
-      const gSnap = await tx.get(guildRef);
-      if (!gSnap.exists()) throw new Error('Guild no longer exists.');
-      const guild = gSnap.data() as Guild;
-
-      const invSnap = await tx.get(inviteRef);
-      if (!invSnap.exists()) throw new Error('Invitation token no longer exists.');
-      const liveInvite = invSnap.data() as GuildInvitation;
+    await runTransaction(db, async (tx) => {
+      // Only read documents the non-member is authorized to read
+      const liveIndexSnap = await tx.get(inviteIndexRef);
+      if (!liveIndexSnap.exists()) {
+        throw new Error('Invitation token no longer exists.');
+      }
+      const liveInvite = liveIndexSnap.data() as GuildInvitation;
 
       if (liveInvite.status !== 'active') {
         throw new Error('This invitation has been revoked or exhausted.');
       }
       if (new Date(liveInvite.expiresAt) < new Date()) {
-        throw new Error('This invitation has expired.');
+        throw new Error('This invitation token has expired.');
       }
       if (liveInvite.usedCount >= liveInvite.maxUses) {
-        throw new Error('This invitation has reached its maximum usage limit.');
+        throw new Error('This invitation token has reached its maximum usage limit.');
       }
 
-      if (guild.memberCount >= guild.maxMembers) {
-        throw new Error('Guild is at maximum capacity.');
+      const userIdxSnap = await tx.get(userIndexRef);
+      const prevIdx = userIdxSnap.exists() ? (userIdxSnap.data() as UserGuildIndex) : null;
+      if (prevIdx?.guildId && prevIdx.guildId !== foundGuildId) {
+        throw new Error('Leave your current guild before redeeming an invite to another guild.');
       }
-
-      const existingMem = await tx.get(memberRef);
-      if (existingMem.exists()) {
+      if (prevIdx?.guildId === foundGuildId) {
         throw new Error('You are already a member of this guild.');
       }
-
-      const invIndexSnap = await tx.get(inviteIndexRef);
+      const cooldown = checkRejoinCooldown(prevIdx?.leftGuildCooldowns, foundGuildId);
+      if (!cooldown.allowed) {
+        throw new Error(cooldown.message || 'Rejoin cooldown active for this guild.');
+      }
 
       const newMember: GuildMember = {
         userId: user.uid,
-        guildId: foundGuildId!,
+        guildId: foundGuildId,
         role: 'member',
-        displayName: character.name || user.displayName || 'Hunter',
+        displayName: character.name || user.displayName || 'Member',
         rank: character.rank || 'Rank E',
         level: character.level || 1,
         avatar: character.avatar || '',
         equippedFrame: character.equippedFrame || 'frame_default',
         joinedAt: now,
-        totalContributions: 0
+        lastActiveAt: now,
+        totalContributions: 0,
+        weeklyContributions: 0,
+        weeklyWeekId: weekId,
+        inviteCode: cleanCode
       };
 
-      const userIndex: UserGuildIndex = {
+      const nextUserIndex: UserGuildIndex = {
         userId: user.uid,
-        guildId: foundGuildId!,
-        guildName: guild.name,
+        guildId: foundGuildId,
+        guildName: liveInvite.guildName,
         role: 'member',
-        joinedAt: now
+        joinedAt: now,
+        lastCreatedGuildAt: prevIdx?.lastCreatedGuildAt || null,
+        leftGuildCooldowns: prevIdx?.leftGuildCooldowns || {}
       };
 
       const nextUsed = liveInvite.usedCount + 1;
       const nextStatus = nextUsed >= liveInvite.maxUses ? 'exhausted' : 'active';
 
+      // Atomic writes: rules verify invite token validity + memberCount <= maxMembers
       tx.set(memberRef, newMember);
-      tx.set(indexRef, userIndex);
-      tx.update(guildRef, { memberCount: increment(1) });
+      tx.set(userIndexRef, nextUserIndex);
+      tx.update(inviteIndexRef, { usedCount: increment(1), status: nextStatus });
+      tx.update(guildRef, { memberCount: increment(1), lastActivityAt: now });
       tx.update(inviteRef, { usedCount: increment(1), status: nextStatus });
-      if (invIndexSnap.exists()) {
-        tx.update(inviteIndexRef, { usedCount: increment(1), status: nextStatus });
-      }
-
-      return { ...guild, memberCount: guild.memberCount + 1 };
     });
+
+    // Now caller is an authorized guild member — fetch full guild record & log join event
+    const joinedGuild = await getGuildById(foundGuildId);
+    if (!joinedGuild) {
+      throw new Error('Joined guild could not be loaded.');
+    }
+
+    const displayName = character.name || user.displayName || 'Member';
+    await logGuildActivity(
+      foundGuildId,
+      'joined',
+      user.uid,
+      displayName,
+      `${displayName} joined via private invitation.`
+    );
+
+    return joinedGuild;
   } catch (err: any) {
     const msg = err?.message || '';
     if (msg && !msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('network')) {
@@ -1059,13 +1497,19 @@ export async function getActiveGuildMission(guildId: string): Promise<GuildMissi
       return snap.data() as GuildMission;
     }
 
-    // Auto-initialize current week's mission if not present
     const newMissionData: GuildMission = {
       id: missionDocId,
       ...generateWeeklyMissionTemplate(guildId, currentWeekId)
     };
     await setDoc(doc(db, 'guilds', guildId, 'missions', missionDocId), newMissionData);
-    await updateDoc(doc(db, 'guilds', guildId), { activeMissionId: missionDocId });
+    await updateDoc(doc(db, 'guilds', guildId), {
+      activeMissionId: missionDocId,
+      activeMissionTitle: newMissionData.title,
+      activeMissionProgress: 0,
+      activeMissionTarget: newMissionData.target,
+      activeMissionUnit: newMissionData.unit,
+      activeMissionEndDate: newMissionData.endDate
+    });
 
     return newMissionData;
   } catch (err) {
@@ -1074,8 +1518,8 @@ export async function getActiveGuildMission(guildId: string): Promise<GuildMissi
 }
 
 /**
- * 19. Contribute verified ARISE progress to weekly mission
- * Idempotent, transaction-backed, prevents duplicate submissions
+ * 19. Contribute verified non-undone ARISE progress to weekly mission
+ * Idempotent, transaction-backed, tracks weekly breakdown and Guild Tier-ups
  */
 export async function contributeToGuildMission(
   guildId: string,
@@ -1085,8 +1529,15 @@ export async function contributeToGuildMission(
   category: GuildMissionCategory,
   amount: number,
   eventId: string
-): Promise<{ contributed: boolean; missionCompletedNow: boolean; currentProgress: number }> {
-  const cleanAmount = Math.max(1, Math.min(amount, 50)); // Sanitized bound
+): Promise<{
+  contributed: boolean;
+  missionCompletedNow: boolean;
+  currentProgress: number;
+  previousTier: number;
+  newTier: number;
+  guildXpAwarded: number;
+}> {
+  const cleanAmount = Math.max(1, Math.min(amount, 50));
   const contributionId = `${user.uid}_${eventId}`;
   const contribRef = doc(db, 'guilds', guildId, 'missions', missionId, 'contributions', contributionId);
   const missionRef = doc(db, 'guilds', guildId, 'missions', missionId);
@@ -1095,35 +1546,64 @@ export async function contributeToGuildMission(
   const now = new Date().toISOString();
 
   try {
-    return await runTransaction(db, async (tx) => {
-      // 1. Idempotency check: Reject if already contributed
+    const txRes = await runTransaction(db, async (tx) => {
       const existingContrib = await tx.get(contribRef);
       if (existingContrib.exists()) {
-        return { contributed: false, missionCompletedNow: false, currentProgress: 0 };
+        return {
+          contributed: false,
+          missionCompletedNow: false,
+          currentProgress: 0,
+          previousTier: 1,
+          newTier: 1,
+          guildXpAwarded: 0,
+          missionTitle: ''
+        };
       }
 
-      // 2. Fetch current mission state
-      const mSnap = await tx.get(missionRef);
-      if (!mSnap.exists()) {
-        return { contributed: false, missionCompletedNow: false, currentProgress: 0 };
+      const [mSnap, gSnap, memSnap] = await Promise.all([
+        tx.get(missionRef),
+        tx.get(guildRef),
+        tx.get(memberRef)
+      ]);
+      if (!mSnap.exists() || !gSnap.exists() || !memSnap.exists()) {
+        return {
+          contributed: false,
+          missionCompletedNow: false,
+          currentProgress: 0,
+          previousTier: 1,
+          newTier: 1,
+          guildXpAwarded: 0,
+          missionTitle: ''
+        };
       }
+
       const mission = mSnap.data() as GuildMission;
+      const guild = gSnap.data() as Guild;
+      const member = memSnap.data() as GuildMember;
 
-      // Ensure mission category matches or is general
+      const prevTierInfo = getGuildTierInfo(guild.xp || 0);
+
       if (mission.status === 'expired') {
-        return { contributed: false, missionCompletedNow: false, currentProgress: mission.currentProgress };
+        return {
+          contributed: false,
+          missionCompletedNow: false,
+          currentProgress: mission.currentProgress,
+          previousTier: prevTierInfo.tier,
+          newTier: prevTierInfo.tier,
+          guildXpAwarded: 0,
+          missionTitle: mission.title
+        };
       }
 
       const newProgress = Math.min(mission.target, mission.currentProgress + cleanAmount);
       const isCompletingNow = newProgress >= mission.target && mission.status !== 'completed';
 
-      // 3. Record contribution audit log
       const contribData: GuildContribution = {
         id: contributionId,
         missionId,
         guildId,
         userId: user.uid,
-        userName: character.name || user.displayName || 'Hunter',
+        userName: character.name || user.displayName || 'Member',
         userAvatar: character.avatar || '',
         userEquippedFrame: character.equippedFrame || 'frame_default',
         amount: cleanAmount,
@@ -1133,30 +1613,86 @@ export async function contributeToGuildMission(
       };
       tx.set(contribRef, contribData);
 
-      // 4. Update member contribution count and keep equippedFrame fresh
+      const nextWeekly =
+        member.weeklyWeekId === mission.weekId
+          ? (member.weeklyContributions || 0) + cleanAmount
+          : cleanAmount;
+
       tx.update(memberRef, {
         totalContributions: increment(cleanAmount),
-        equippedFrame: character.equippedFrame || 'frame_default'
+        weeklyContributions: nextWeekly,
+        weeklyWeekId: mission.weekId,
+        lastActiveAt: now,
+        equippedFrame: character.equippedFrame || 'frame_default',
+        level: character.level || member.level,
+        rank: character.rank || member.rank
       });
 
-      // 5. Update mission progress and status
-      const missionUpdates: any = {
+      const missionUpdates: Record<string, unknown> = {
         currentProgress: newProgress
       };
+      const guildUpdates: Record<string, unknown> = {
+        activeMissionProgress: newProgress,
+        lastActivityAt: now
+      };
+
+      let nextTierInfo = prevTierInfo;
+      let xpAwarded = 0;
+
       if (isCompletingNow) {
         missionUpdates.status = 'completed';
         missionUpdates.completedAt = now;
-        // Award Guild XP to guild
-        tx.update(guildRef, { xp: increment(mission.rewardGuildXp) });
+        xpAwarded = mission.rewardGuildXp;
+        const nextTotalXp = (guild.xp || 0) + xpAwarded;
+        nextTierInfo = getGuildTierInfo(nextTotalXp);
+        guildUpdates.xp = increment(xpAwarded);
+        guildUpdates.level = nextTierInfo.level;
+        guildUpdates.bannerStyle = nextTierInfo.bannerStyle;
       }
+
       tx.update(missionRef, missionUpdates);
+      tx.update(guildRef, guildUpdates);
 
       return {
         contributed: true,
         missionCompletedNow: isCompletingNow,
-        currentProgress: newProgress
+        currentProgress: newProgress,
+        previousTier: prevTierInfo.tier,
+        newTier: nextTierInfo.tier,
+        guildXpAwarded: xpAwarded,
+        missionTitle: mission.title,
+        newTierName: nextTierInfo.name
       };
     });
+
+    if (txRes.contributed && txRes.missionCompletedNow) {
+      const displayName = character.name || user.displayName || 'Member';
+      await logGuildActivity(
+        guildId,
+        'completed_operation',
+        user.uid,
+        displayName,
+        `Weekly operation completed: ${txRes.missionTitle} (+${txRes.guildXpAwarded} Guild XP).`
+      );
+      if (txRes.newTier > txRes.previousTier) {
+        await logGuildActivity(
+          guildId,
+          'tier_up',
+          user.uid,
+          displayName,
+          `Guild advanced to Tier ${txRes.newTier}: ${txRes.newTierName}.`
+        );
+      }
+    }
+
+    return {
+      contributed: txRes.contributed,
+      missionCompletedNow: txRes.missionCompletedNow,
+      currentProgress: txRes.currentProgress,
+      previousTier: txRes.previousTier,
+      newTier: txRes.newTier,
+      guildXpAwarded: txRes.guildXpAwarded
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}/missions/${missionId}/contributions`);
   }
@@ -1177,13 +1713,11 @@ export async function claimMissionReward(
 
   try {
     return await runTransaction(db, async (tx) => {
-      // 1. Check if already claimed
       const claimSnap = await tx.get(claimRef);
       if (claimSnap.exists()) {
         throw new Error('Reward has already been claimed for this weekly mission.');
       }
 
-      // 2. Check if mission is completed
       const mSnap = await tx.get(missionRef);
       if (!mSnap.exists()) throw new Error('Mission not found.');
       const mission = mSnap.data() as GuildMission;
@@ -1192,7 +1726,6 @@ export async function claimMissionReward(
         throw new Error('Mission target has not been reached yet.');
       }
 
-      // 3. Record claim receipt in ledger
       const claimData: GuildRewardClaim = {
         userId,
         missionId,
@@ -1208,7 +1741,11 @@ export async function claimMissionReward(
         xpAwarded: mission.rewardPersonalXp
       };
     });
-  } catch (err) {
+  } catch (err: any) {
+    const msg = err?.message || '';
+    if (msg && !msg.toLowerCase().includes('permission') && !msg.toLowerCase().includes('network')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `guilds/${guildId}/missions/${missionId}/claims/${userId}`);
   }
 }
@@ -1237,6 +1774,67 @@ export async function getMissionContributions(guildId: string, missionId: string
     return list.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+/**
+ * 22b. Fetch transparent Guild Vault & Reward Ledger (bounded to recent 12 missions)
+ */
+export async function getGuildVaultLedger(
+  guildId: string,
+  userId: string
+): Promise<GuildVaultLedgerEntry[]> {
+  const path = `guilds/${guildId}/missions`;
+  try {
+    const missionsSnap = await getDocs(
+      query(collection(db, 'guilds', guildId, 'missions'), orderBy('startDate', 'desc'), limit(12))
+    );
+    const missions = missionsSnap.docs.map((d) => d.data() as GuildMission);
+
+    const entries = await Promise.all(
+      missions.map(async (mission) => {
+        try {
+          const claimsSnap = await getDocs(
+            collection(db, 'guilds', guildId, 'missions', mission.id, 'claims')
+          );
+          const claims = claimsSnap.docs
+            .map((c) => c.data() as GuildRewardClaim)
+            .sort((a, b) => Date.parse(b.claimedAt) - Date.parse(a.claimedAt));
+          const userClaim = claims.find((c) => c.userId === userId) || null;
+          return {
+            mission,
+            userClaim,
+            totalClaimsCount: claims.length,
+            claims
+          };
+        } catch {
+          return {
+            mission,
+            userClaim: null,
+            totalClaimsCount: 0,
+            claims: []
+          };
+        }
+      })
+    );
+
+    return entries;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+/**
+ * 22c. Lightweight member presence heartbeat (throttled by caller)
+ */
+export async function updateMemberPresence(guildId: string, userId: string): Promise<void> {
+  if (!guildId || !userId) return;
+  try {
+    await updateDoc(doc(db, 'guilds', guildId, 'members', userId), {
+      lastActiveAt: new Date().toISOString()
+    });
+  } catch {
+    // Non-fatal presence update
   }
 }
 
@@ -1333,7 +1931,8 @@ export async function syncUserGuildMemberFrame(
     if (!indexData.guildId) return;
 
     const patch: Record<string, unknown> = {
-      equippedFrame: equippedFrame || 'frame_default'
+      equippedFrame: equippedFrame || 'frame_default',
+      lastActiveAt: new Date().toISOString()
     };
     if (avatar) {
       patch.avatar = avatar;

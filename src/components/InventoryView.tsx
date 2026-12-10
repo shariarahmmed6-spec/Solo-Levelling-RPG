@@ -35,6 +35,7 @@ import { FounderBanner } from './vault/FounderBanner';
 import { getUniqueUnlockedThemesCount, STANDARD_FREE_THEMES } from '../data/themesData';
 import { ALL_PROFILE_FRAMES, isFrameOwned } from '../data/profileFramesData';
 import { evaluateCrateProgression } from '../data/supplyCachesData';
+import { getSystemFragmentStats } from '../data/systemFragmentsData';
 
 export type VaultSection = 'themes' | 'frames' | 'crates' | 'fragments' | 'relics' | 'supplies';
 
@@ -104,10 +105,12 @@ export default function InventoryView({
 }: InventoryViewProps) {
   const [activeSection, setActiveSection] = useState<VaultSection>('themes');
 
-  const totalFragmentsCollected = useMemo(
-    () => systemFragments.filter(f => f.discoveryDate !== null).length,
+  const fragmentStats = useMemo(
+    () => getSystemFragmentStats(systemFragments),
     [systemFragments]
   );
+  const totalFragmentsCollected = fragmentStats.foundCount;
+  const totalFragmentsCount = fragmentStats.totalCount;
 
   const uniqueUnlockedThemesCount = useMemo(
     () => getUniqueUnlockedThemesCount(unlockedThemes, totalFragmentsCollected),
@@ -164,19 +167,19 @@ export default function InventoryView({
     { id: 'themes', label: 'Themes', count: `${uniqueUnlockedThemesCount}/9`, icon: Palette },
     { id: 'frames', label: 'Frames', count: `${ownedFramesCount}/${ALL_PROFILE_FRAMES.length}`, icon: Shield },
     { id: 'crates', label: 'Crates', count: availableCratesCount > 0 ? `${availableCratesCount}` : undefined, icon: Box },
-    { id: 'fragments', label: 'Fragments', count: `${totalFragmentsCollected}/100`, icon: Key },
+    { id: 'fragments', label: 'Fragments', count: `${totalFragmentsCollected}/${totalFragmentsCount}`, icon: Key },
     { id: 'relics', label: 'Relics', count: `${legacyRelics.filter(r => r.unlocked).length}/5`, icon: Gem },
     { id: 'supplies', label: 'Supplies & Titles', icon: HeartPulse }
   ] as const;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full">
       {/* Header */}
-      <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-5 sm:p-6">
+      <div className="bg-[#121216] border border-[#24242C] rounded-[2px] p-4 sm:p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 text-[#DC2626] font-mono text-[11px] tracking-[0.14em] uppercase font-semibold">
-              <Box className="w-3.5 h-3.5" />
+              <Box className="w-3.5 h-3.5 shrink-0" />
               <span>Armory & Vault Registry</span>
             </div>
             <h2 className="font-display text-lg text-[#FAFAFA] tracking-tight">
@@ -187,16 +190,16 @@ export default function InventoryView({
             </p>
           </div>
 
-          <div className="flex items-center gap-4 bg-[#0B0B0E] p-3.5 rounded-[2px] border border-[#24242C] self-start md:self-auto shrink-0 font-mono tabular-nums">
-            <div className="text-right">
+          <div className="flex items-center justify-between md:justify-start gap-4 bg-[#0B0B0E] p-3.5 rounded-[2px] border border-[#24242C] w-full md:w-auto shrink-0 font-mono tabular-nums">
+            <div className="text-left md:text-right">
               <div className="text-[10px] text-[#71717A] uppercase tracking-wider">Coins</div>
               <div className="text-base font-bold text-[#FAFAFA]">{character.coins.toLocaleString()}</div>
             </div>
             <div className="w-px h-8 bg-[#24242C]" />
-            <div className="text-left">
+            <div className="text-right md:text-left">
               <div className="text-[10px] text-[#71717A] uppercase tracking-wider">Fragments</div>
               <div className="text-base font-bold text-[#DC2626]">
-                {totalFragmentsCollected} <span className="text-xs text-[#71717A]">/ 100</span>
+                {totalFragmentsCollected} <span className="text-xs text-[#71717A]">/ {totalFragmentsCount}</span>
               </div>
             </div>
           </div>
@@ -212,7 +215,7 @@ export default function InventoryView({
       />
 
       {/* Section Tabs */}
-      <div className="flex items-center gap-1 border-b border-[#24242C] overflow-x-auto">
+      <div className="flex items-center gap-1 border-b border-[#24242C] overflow-x-auto max-w-full min-w-0">
         {sections.map((sec) => {
           const Icon = sec.icon;
           const isActive = activeSection === sec.id;
@@ -267,6 +270,8 @@ export default function InventoryView({
           unlockedAchievementsCount={(fullState?.achievements || []).filter((a) => a.unlocked).length}
           founderClaimed={founderClaimed}
           allLegacyRelicsUnlocked={allLegacyRelicsUnlocked}
+          unlockedRelicsCount={legacyRelics.filter((r) => r.unlocked).length}
+          lifetimeCoinsEarned={Math.max(character.lifetimeCoinsEarned ?? 0, character.coins ?? 0)}
         />
       )}
 
@@ -285,8 +290,9 @@ export default function InventoryView({
 
       {activeSection === 'fragments' && (
         <SystemFragmentsView
-          fragments={systemFragments}
+          fragments={fragmentStats.fragments}
           character={character}
+          fullState={fullState}
           soundEnabled={soundEnabled}
           onActivateOriginProtocol={onActivateOriginProtocol}
         />

@@ -175,7 +175,10 @@ export function computeLivingJourneyHero(
   const pace = detectReturnAndDayContext(state, todayStr);
   const activeDates = collectRealActiveDates(state);
   const completedMissions = countUniqueCompletedMissions(state);
-  const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+  const focusSummary = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  );
   const unlockedAchievementsCount = (state.achievements || []).filter((a) => a.unlocked).length;
   const preservedMomentsCount = journey.memories.length + journey.reflections.length;
 
@@ -346,7 +349,10 @@ export function buildVisualJourneyMap(
   const highlightedSet = new Set(journey.dashboardPreferences.highlightedAchievementIds);
   const completedInfo = countUniqueCompletedMissions(state);
   const activeDates = collectRealActiveDates(state);
-  const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+  const focusSummary = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  );
   const timeline = buildAccomplishmentsTimeline(state);
 
   const originDate =
@@ -612,7 +618,10 @@ export function buildGrowthPortrait(state: AppState): GrowthPortraitDimension[] 
   const character = state.character;
   const journey = normalizePersonalJourney(state.personalJourney, state);
   const baseComparisons = computeGrowthComparisons(state);
-  const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+  const focusSummary = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  );
   const activeDates = collectRealActiveDates(state);
   const completedMissions = countUniqueCompletedMissions(state);
 
@@ -832,7 +841,10 @@ export function buildIdentityProgressBridge(state: AppState): IdentityProgressBr
   const journey = normalizePersonalJourney(state.personalJourney, state);
   const activeDates = collectRealActiveDates(state);
   const completedMissions = countUniqueCompletedMissions(state);
-  const focusSummary = computeJourneyFocusSummary(state.focusCommand?.sessions || []);
+  const focusSummary = computeJourneyFocusSummary(
+    state.focusCommand?.sessions || [],
+    state.focusCommand?.aggregates
+  );
   const unlockedAchievementsCount = (state.achievements || []).filter((a) => a.unlocked).length;
   const activeGoals = getActiveUserGoals(character?.goals);
   const primaryGoal = getPrimaryUserGoal(character?.goals);
